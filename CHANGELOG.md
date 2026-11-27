@@ -2,6 +2,61 @@
 
 Notable changes to Recipe Book. Newest first.
 
+## 2026-11-27: Duplicate protection and content rules
+
+### Why
+
+- **A recipe was saved three times.** On 2026-11-10 at 7:41 PM Central, "Air-Fryer catfish" was published three times, about a second apart, with identical content. The API had been idle, so the first two requests each took about 2 seconds while it started up. The button looked frozen, so it was tapped again.
+- **The owner asked for the public side to be filtered** for malicious content, with family content left alone unless it's criminal.
+
+### What changed for people using the site
+
+- **No more duplicates.**
+  - Save buttons say "Saving…" and can't be pressed again until the save finishes.
+  - A repeated or retried save returns the recipe already saved, even when two copies arrive at the same moment.
+  - A new recipe identical to one you already have isn't saved again: you're taken to the one you have.
+  - The same comment posted twice within 10 minutes is saved once.
+- **Content rules.**
+  - Public recipes and display names are checked for hate, insults, sexual content, violence, crime and profanity, and can't contain web links.
+  - Family recipes, drafts and all comments are checked only for content that encourages crime, which isn't allowed anywhere. Comments on public recipes also can't contain links.
+  - A refusal says why ("This recipe can't be public: it looks like it contains insults. Edit it, or save it as a draft or share it with family instead."), keeps the form as typed, and saves nothing.
+  - A sign-up name that breaks the rules becomes "Home cook", which can be changed on the profile page.
+- **Privacy Policy and Terms of Service** (effective November 27, 2026) describe the automatic check, Amazon Bedrock Guardrails as the AWS service that does it, and the link rule. The Terms no longer say content isn't reviewed before posting.
+
+### How it works
+
+- **Content rules:** a new Bedrock guardrail, `RecipeBook-content`, in classic tier so text stays in us-east-2. The new `backend/recipe_api/moderation.py` calls it once per save. If it's down, public text waits (503) and family text is saved; refusals are logged by rule, never with the text. See decision 21 in [docs/architecture.md](docs/architecture.md).
+- **Duplicates:** the form's `submissionId` becomes the recipe ID (`uuid5`), so the database's own condition stops a second copy. An identical-content check covers separate forms. See decision 22.
+- **Infrastructure:** the guardrail, permission for the API Lambda to call only it, its ID in the Lambda's settings, and a 15-second Lambda timeout (was 10). No database changes.
+
+### Tried before building
+
+- **Settings:** a temporary guardrail with these settings was tried on 22 cooking phrases (all passed, including "kill the heat" and "butcher the chicken"), 7 harmful samples (all blocked by the public check; the crime-only check caught just the 2 crime ones), and every live recipe and display name (all passed). It was then deleted.
+- **Other options:** Amazon Comprehend's toxicity check was refused on this account, so it wasn't an option.
+
+### Data fix
+
+- Deleted the 2 extra "Air-Fryer catfish" copies (`b7699ee4…`, `a7d837ce…`): no comments or shares, conditional deletes. Kept `d4e22b66…`, which has the recipe's one comment. Approved by the owner; point-in-time recovery is on for the table.
+
+### Tests
+
+- New in `backend/tests/test_handler.py`:
+  - repeated submissions, including simultaneous ones;
+  - identical recipes;
+  - repeated comments;
+  - every content rule at each level;
+  - links;
+  - display and sign-up names;
+  - behavior when the check is down.
+- New `backend/tests/test_moderation.py`: reading Bedrock's answers, the levels, long text, failures, links. New infra and frontend checks.
+- **Deliberate breaks:** checking public recipes for crime only failed 2 tests, and removing the identical-recipe check failed 1; both were restored.
+- **Checked in a browser on the local dev server:**
+  - with Publish slowed to 2 seconds and tapped 3 times, it showed "Saving…", sent 1 request and saved 1 recipe;
+  - 3 simultaneous identical requests saved 1 recipe;
+  - retyping the same recipe opened the existing one;
+  - every refusal showed its message with the form kept.
+- Full suite: 112 passed.
+
 ## 2026-11-11: Save a recipe as a draft
 
 ### What changed for people using the site

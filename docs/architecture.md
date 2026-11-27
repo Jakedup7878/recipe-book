@@ -121,6 +121,12 @@ Design notes:
   - A draft needs only a title. The rule that a recipe has ingredients and steps moved from the request model to the moment of sharing (`require_complete()`).
   - Sharing a draft, from the form or the recipe page, re-dates it: `createdAt` becomes the moment it's shared. Feeds sort on `createdAt`, so without this a draft started weeks ago would be published weeks down the feed.
   - It's one-way. A shared recipe can't become a draft again, because other people's comments would be hidden from them while still stored.
+- **Duplicate submissions save once.**
+  - The recipe form makes a random `submissionId` once and sends it with every save. The API turns it into the recipe ID (`uuid5` of the account and the submission), so a repeat names the same item, and the transaction's `attribute_not_exists(pk)` condition stops a second copy, even one arriving at the same moment.
+  - A repeat returns the saved recipe. A repeat with different content gets a 409 pointing at it.
+  - Separately, a new recipe identical to one the author already has (ignoring case and spacing) is refused with a 409 and its ID. This reads the author's recipes through `byAuthor`.
+  - Comments: the same text from the same person on the same recipe within 10 minutes returns the comment already saved. Comment IDs start with a timestamp, so only the newest comments are read.
+  - This was added after a recipe was saved three times on 2026-11-10: the server was starting up (2 seconds), and Publish was tapped three times.
 - **Rate-limit counters expire automatically** through DynamoDB TTL, at no cost.
 - **Retention.** The table and the Cognito user pool use `RemovalPolicy.RETAIN`: deleting the stack, or a change that would replace them, leaves the real data in place. Everything else is rebuildable and is deleted with the stack.
 
@@ -133,9 +139,9 @@ Design notes:
 | Read public recipes and their comments | Anyone, including signed-out visitors (per-IP rate limit) |
 | Read a family recipe | Its author, and members of any family it's shared with. Anyone else gets **404, not 403**, so family recipes can't be discovered by guessing IDs. Members see only their own families' names on it. |
 | Read a draft | Only its author. Anyone else gets 404, and it's in no feed. |
-| Create a recipe | Any signed-in account. A family recipe must be shared with families you're in (naming them is optional when you're in exactly one). A draft needs only a title; anything shared needs ingredients and steps. |
+| Create a recipe | Any signed-in account. A family recipe must be shared with families you're in (naming them is optional when you're in exactly one). A draft needs only a title; anything shared needs ingredients and steps. Its text must pass the content rules for where it will be shown. A recipe identical to one you already have is refused (409, pointing at it). |
 | Edit, delete, or share a recipe (Share to Public / Share to Family) | Its author. Sharing can add only families the author is in now; families they've left can be kept or removed. |
-| Comment | Anyone who can see the recipe. Nobody comments on a draft. |
+| Comment | Anyone who can see the recipe. Nobody comments on a draft. No crime, and no web links on public recipes. |
 | Delete a comment | The comment's author, or the recipe's author |
 | Rename a family, make a new invite code, remove a member | The family owner |
 | Leave a family | Any member. Ownership passes to the longest-standing member, and the last one out deletes the family. |
@@ -156,12 +162,19 @@ Design notes:
   - IDs from the URL go only into key values with a fixed prefix (`RECIPE#…`), so a crafted ID can only miss.
   - Pydantic's type checks reject a JSON object where a string is expected, so MongoDB-style operator tricks like `{"$ne": null}` don't apply.
   - There's no shell, `eval` or `pickle` in the code that runs in AWS.
+- **Content rules** (`backend/recipe_api/moderation.py`, one Amazon Bedrock guardrail):
+  - **Public recipes and display names** must pass every filter: hate, insults, sexual content, violence, crime ("misconduct"), and AWS's profanity list. They also can't contain web links, which are found in code. This applies when a recipe is published, edited while public or moved to Public, and when someone signs up or renames themselves.
+  - **Family recipes, drafts and all comments** are checked for crime only. Comments on public recipes also can't contain links.
+  - **One guardrail call per save**: the two levels differ only in which of its findings count.
+  - **If the check fails**, public text is refused for now (503, "try again in a minute") and private text is saved unchecked, so an outage can't put unchecked text in public or stop family use. Both cases are logged.
+  - **Refusals are logged by rule only, never with the text.** A sign-up name that breaks the rules becomes "Home cook".
+  - **Classic tier**, so text never leaves us-east-2. The settings were tried before use: see [operations.md §4](operations.md#content-rules-the-guardrail).
 - **Automated scanning on every pipeline run** (Test stage, before approval). See [operations.md §3](operations.md#3-run-the-tests).
   - **pip-audit** checks the packages that ship in the Lambda against known-vulnerability databases.
   - **bandit** checks the production Python for risky patterns.
   - A finding fails the run.
 - **Least privilege**:
-  - The Lambda can only read and write its own table.
+  - The Lambda can only read and write its own table, and call its own content guardrail.
   - The S3 bucket is private and requires TLS.
   - In the pipeline, the Synth stage can only assume CDK's read-only *lookup* role. Only the Deploy stage, after approval, can assume the deploy roles.
 - **Privacy**: "follow device location" stores only `north` or `south`, never coordinates. The API refuses any latitude or longitude field.
@@ -263,5 +276,7 @@ A record of the less obvious choices, so future changes start from the reasoning
 | 16 | support@ received by SES and forwarded by a Lambda, instead of a free forwarding service or a hosted mailbox | Privacy and deletion requests stay with AWS, the only processor the Privacy Policy names. It costs cents, it's all in CDK, and it lays the groundwork for sending through SES. The trade-off: replies come from the inbox's own address, not support@. | You need to reply as support@ (add a sending path after SES production access), or want a real shared mailbox. |
 | 17 | One `SHARE` item per family a recipe is shared with, holding no recipe data, rather than a copy of the recipe per family | One recipe, one set of comments, edits in one place. The price is one extra batched read per family feed. | Feeds get slow at large sizes: copy the card fields (title, author, date) onto `SHARE` items. |
 | 18 | A `byAuthor` index on existing attributes, rather than per-author link items | DynamoDB indexes existing recipes automatically; link items would have needed a one-off backfill run against production. Comments ride along, filtered out. | You need "my comments" too (it's already indexed), or the index grows costly. |
-| 20 | Drafts saved to the account, as recipes with `visibility = draft`, rather than auto-saved in the browser | A draft started on a phone is there on a laptop, and survives clearing browser data. It reuses the recipe item, routes and author index, so nothing in the infrastructure changed. The price: a draft is saved only when you press the button. | People lose half-typed recipes by closing the tab: add a browser auto-save on top. |
 | 19 | An installable web app (PWA) whose service worker saves only the site's own files, network first, rather than a store app, or saving recipes for offline reading | Works on Android, iPhone and computers today from the same code, with no Mac, store fees or review. Deploys show up on the next load, and no account data is stored on devices. The price: no recipes offline, and no lock-screen timer alarms on iPhone. | People want recipes offline (save API answers per account, cleared on sign-out), or lock-screen alarms or store listings (wrap the app with Capacitor). |
+| 20 | Drafts saved to the account, as recipes with `visibility = draft`, rather than auto-saved in the browser | A draft started on a phone is there on a laptop, and survives clearing browser data. It reuses the recipe item, routes and author index, so nothing in the infrastructure changed. The price: a draft is saved only when you press the button. | People lose half-typed recipes by closing the tab: add a browser auto-save on top. |
+| 21 | Content rules from one Amazon Bedrock guardrail (classic tier), with public and private levels decided in the API, rather than a word list or two guardrails | The owner's choice. It understands context (all 22 cooking phrases tried, such as "kill the heat", passed; all 7 harmful samples were blocked) and costs fractions of a cent per save. One guardrail means one call per save. Classic tier keeps text in this Region. If the check is down, public text waits and family text is saved. | Ordinary recipes get refused (lower that filter's strength), or the site gets busy enough to hit the guardrail's quota. |
+| 22 | Duplicate submissions stopped by a per-form ID that becomes the recipe ID (uuid5), plus an identical-content check, rather than only disabling the button | Disabling the button can't stop a retry after a dropped connection or a second tab. A deterministic ID makes the database's own `attribute_not_exists` condition the referee, so even simultaneous copies save once. | People want deliberate copies of a recipe (add a "Duplicate" button that changes the title). |

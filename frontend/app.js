@@ -221,7 +221,9 @@ async function signIn(email, password, remember) {
   // Apply the name chosen at sign-up, in case the token didn't carry it.
   const pending = session.get("pendingSignup");
   if (pending?.name && me && pending.email === email.trim() && me.displayName !== pending.name) {
-    me = await api("/me", { method: "PUT", body: { displayName: pending.name } });
+    // Refused if it breaks the content rules: the account then keeps the name it was given,
+    // and the profile page says why when they choose another.
+    me = await api("/me", { method: "PUT", body: { displayName: pending.name } }).catch(() => me);
   }
   session.remove("pendingSignup");
 }
@@ -296,8 +298,34 @@ async function api(path, { method = "GET", body } = {}) {
     me = null;
     throw new Error("Your session has ended. Please sign in again.");
   }
-  if (!response.ok) throw new Error(data.message || `Request failed (${response.status}).`);
+  if (!response.ok) {
+    throw Object.assign(new Error(data.message || `Request failed (${response.status}).`),
+                        { status: response.status, data });
+  }
   return data;
+}
+
+// Disables `buttons` while `work` runs, and shows "Saving…" on the one pressed, so a slow
+// save can't be pressed again. (A server waking up once took 2 seconds, and three taps on
+// Publish saved one recipe three times.) Returns undefined, without running `work`, if
+// they're already busy.
+async function whileSaving(buttons, pressed, work) {
+  if (buttons.some((button) => button.disabled)) return undefined;
+  const label = pressed.textContent;
+  buttons.forEach((button) => { button.disabled = true; });
+  pressed.textContent = "Saving…";
+  try {
+    return await work();
+  } finally {
+    buttons.forEach((button) => { button.disabled = false; });
+    pressed.textContent = label;
+  }
+}
+
+// A random ID made once per form, so the server can tell a second tap or a retry from a new recipe.
+function newSubmissionId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 let me = null;
@@ -677,13 +705,15 @@ async function recipeView(id) {
         : h("a", { class: "button secondary", href: "#/family", text: "Set up a family to share with" }))) : null;
 
   const commentBox = h("textarea", { maxlength: 2000, required: true, placeholder: "Share a tip or say thanks", "aria-label": "Comment" });
+  const postButton = h("button", { type: "submit", text: "Post comment" });
   const commentForm = me ? h("form", {
     onsubmit: async (event) => {
       event.preventDefault();
-      await api(`/recipes/${id}/comments`, { method: "POST", body: { text: commentBox.value } });
-      route();
+      const posted = await whileSaving([postButton], postButton,
+        () => api(`/recipes/${id}/comments`, { method: "POST", body: { text: commentBox.value } }));
+      if (posted) route();
     },
-  }, commentBox, h("div", {}, h("button", { type: "submit", text: "Post comment" }))) :
+  }, commentBox, h("div", {}, postButton)) :
     h("p", { class: "muted" },
       h("button", { type: "button", class: "link", text: "Sign in", onclick: requireSignIn }),
       " or ", h("a", { href: "#/signup", text: "create an account" }), " to comment.");
@@ -782,24 +812,34 @@ async function recipeFormView(id, defaults = {}) {
   const isDraft = existing?.visibility === "draft";
   const canBeDraft = !existing || isDraft;
 
-  let saving = false; // a second click while the first save is on its way would save twice
+  // Sent with every save of a new recipe from this form: a second tap or a retry gets the
+  // recipe already saved, never a copy (the server turns it into the recipe's ID).
+  const submissionId = existing ? null : newSubmissionId();
+  const publishButton = h("button", { type: "submit", text: canBeDraft ? "Publish recipe" : "Save changes" });
+  // Not a submit button: the form's required fields don't apply to a draft, only the title does.
+  const draftButton = canBeDraft ? h("button", {
+    type: "button", class: "secondary", text: isDraft ? "Save draft" : "Save as draft",
+    onclick: () => (title.reportValidity() ? save(true) : null),
+  }) : null;
+
   const save = async (asDraft) => {
-    if (saving) return;
     const familyIds = !asDraft && familyChoice.checked ? picker.picked() : null;
     if (familyIds && !familyIds.length) throw new Error("Tick at least one family, or choose Public.");
     const body = {
       title: title.value, description: description.value, ingredients: toLines(ingredients),
       steps: toLines(steps), visibility: asDraft ? "draft" : familyIds ? "family" : "public", familyIds,
+      ...(submissionId ? { submissionId } : {}),
     };
-    saving = true;
+    let saved;
     try {
-      const saved = existing
-        ? await api(`/recipes/${id}`, { method: "PUT", body })
-        : await api("/recipes", { method: "POST", body });
-      go(`#/recipe/${saved.recipeId}`, asDraft ? "Draft saved. Only you can see it; it's under My recipes." : "");
-    } finally {
-      saving = false;
+      saved = await whileSaving([publishButton, draftButton].filter(Boolean), asDraft ? draftButton : publishButton,
+        () => (existing ? api(`/recipes/${id}`, { method: "PUT", body }) : api("/recipes", { method: "POST", body })));
+    } catch (error) {
+      // Already saved (this form's earlier save, or an identical recipe): show that one.
+      if (error.status === 409 && error.data?.recipeId) return go(`#/recipe/${error.data.recipeId}`, error.message);
+      throw error;
     }
+    if (saved) go(`#/recipe/${saved.recipeId}`, asDraft ? "Draft saved. Only you can see it; it's under My recipes." : "");
   };
 
   render(
@@ -816,13 +856,7 @@ async function recipeFormView(id, defaults = {}) {
       h("label", {}, "Ingredients", h("span", { class: "hint", text: "One per line." }), ingredients),
       h("label", {}, "Steps", h("span", { class: "hint", text: "One per line; they're numbered for you." }), steps),
       visibility,
-      h("div", { class: "row" },
-        h("button", { type: "submit", text: canBeDraft ? "Publish recipe" : "Save changes" }),
-        // Not a submit button: the form's required fields don't apply to a draft, only the title does.
-        canBeDraft ? h("button", {
-          type: "button", class: "secondary", text: isDraft ? "Save draft" : "Save as draft",
-          onclick: () => (title.reportValidity() ? save(true) : null),
-        }) : null),
+      h("div", { class: "row" }, publishButton, draftButton),
       canBeDraft ? h("p", { class: "hint", text: "Not finished? A draft is saved to your account with just a title, " +
                                                  "and only you can see it until you publish it." }) : null,
     ),
@@ -882,15 +916,18 @@ async function familiesView() {
 
   const name = h("input", { maxlength: 60, required: true, placeholder: "e.g. The Washingtons" });
   const code = h("input", { maxlength: 300, required: true, autocomplete: "off", placeholder: "8-character code, or the invite link" });
+  const createButton = h("button", { type: "submit", text: "Create family" });
   const startCard = h("div", { class: "card" }, h("h2", { text: "Start a family" }),
     h("form", {
       onsubmit: async (e) => {
         e.preventDefault();
-        const family = await api("/families", { method: "POST", body: { name: name.value } });
+        const family = await whileSaving([createButton], createButton,
+          () => api("/families", { method: "POST", body: { name: name.value } }));
+        if (!family) return;
         await loadMe();
         go(`#/family/${family.familyId}`, "Family created. Copy the invite link to add people.");
       },
-    }, h("label", {}, "Family name", name), h("div", {}, h("button", { type: "submit", text: "Create family" }))));
+    }, h("label", {}, "Family name", name), h("div", {}, createButton)));
   const joinCard = h("div", { class: "card" }, h("h2", { text: "Join a family" }),
     h("form", { onsubmit: (e) => { e.preventDefault(); joinFamily(inviteCodeFrom(code.value)); } },
       h("label", {}, "Invite code or link", code), h("div", {}, h("button", { type: "submit", text: "Join family" }))));

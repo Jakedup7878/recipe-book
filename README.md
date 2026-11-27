@@ -26,6 +26,8 @@ This is the starting point. The details are in [`docs/`](docs/):
 - **Comments** from other accounts, with current display names, "You" and "Recipe author" badges, and deletion by the comment's author or the recipe's author.
 - **Families**: an account can be in up to 10. Start one, invite people with a code or a link (`/#/join/<code>`), rename it (owner), remove members (owner), or leave. Home merges the family recipes from all your families.
 - **Appearance**: four seasonal themes (fall, winter, spring, summer) or "auto" by date and hemisphere, light/dark/system mode, custom accent colors with automatic contrast fixing, fonts, text size. These settings are saved to the account.
+- **Content rules**: public recipes and display names are checked by Amazon Bedrock Guardrails (hate, insults, sexual content, violence, crime, profanity) and can't contain web links. Family recipes, drafts and comments are checked for crime only. A refusal says why, and nothing is saved.
+- **Duplicate protection**: Save buttons show "Saving…" and can't be pressed twice; a repeated or retried submission returns the recipe already saved; a recipe identical to one you have isn't saved again; the same comment twice within 10 minutes is saved once.
 - **Rate limiting**: an overall limit at API Gateway, plus per-account and per-IP limits in the API.
 - **Privacy Policy and Terms of Service** at `/privacy.html` and `/terms.html`, linked in every page's footer. Sign-up requires agreeing to both.
 - **Installable app**: on Android, iPhone and desktop Chrome/Edge, the site installs with its own icon and opens full screen ("Install the app" in the footer). It opens without a connection, keeps you signed in while offline, and reloads pages by itself when the connection returns.
@@ -41,6 +43,7 @@ flowchart LR
   APIGW -->|JWT check| COG
   APIGW --> L[Lambda<br/>Python 3.13 / FastAPI]
   L --> DDB[(DynamoDB<br/>single table)]
+  L -->|text before saving| GR[Bedrock Guardrails<br/>content rules]
   R53[Route 53] -.-> CF
   GH[GitHub] -->|push| CP[CodePipeline<br/>Test → Synth → Approve → Deploy]
   CP -->|CDK / CloudFormation| AWS[(RecipeBook stack)]
@@ -56,6 +59,7 @@ Everything that runs is defined in code with the AWS CDK (Python). The only exce
 | Backend | Python 3.13, FastAPI, pydantic, Mangum (FastAPI inside Lambda) |
 | Data | Amazon DynamoDB (one table, on-demand) |
 | Accounts | Amazon Cognito user pool (Lite plan) |
+| Content rules | Amazon Bedrock Guardrails (classic tier, in the project's Region) |
 | Hosting | S3 + CloudFront, Route 53 DNS, ACM certificate |
 | Infrastructure | AWS CDK (Python), deployed with CloudFormation |
 | CI/CD | GitHub → CodePipeline V2 + CodeBuild, with a manual approval |

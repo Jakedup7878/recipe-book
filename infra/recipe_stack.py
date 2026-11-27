@@ -14,6 +14,7 @@ from aws_cdk import (
     aws_apigatewayv2 as apigw,
     aws_apigatewayv2_authorizers as authorizers,
     aws_apigatewayv2_integrations as integrations,
+    aws_bedrock as bedrock,
     aws_certificatemanager as acm,
     aws_cloudfront as cloudfront,
     aws_cloudfront_origins as origins,
@@ -36,6 +37,11 @@ ROOT = Path(__file__).resolve().parent.parent
 API_SOURCE = ROOT / "backend" / "recipe_api"
 MAIL_FORWARDER_SOURCE = ROOT / "backend" / "mail_forwarder"
 MAIL_RETENTION_DAYS = 365  # raw support mail and DMARC reports in the mail bucket
+# Content filter strengths for the guardrail backend/recipe_api/moderation.py uses. Tried
+# before use on cooking language ("kill the heat", "butcher the chicken") and on harmful
+# samples; see docs/operations.md before changing them.
+GUARDRAIL_FILTERS = {"HATE": "HIGH", "INSULTS": "MEDIUM", "SEXUAL": "HIGH", "VIOLENCE": "MEDIUM",
+                     "MISCONDUCT": "MEDIUM"}
 LAMBDA_RUNTIME = lambda_.Runtime.PYTHON_3_13
 LAMBDA_PYTHON_VERSION = "3.13"
 
@@ -273,6 +279,31 @@ class RecipeBookStack(Stack):
             refresh_token_validity=Duration.days(30),
         )
 
+        # ---- Content checks (backend/recipe_api/moderation.py) ----
+        # One guardrail; where the text will be shown decides which of its findings count.
+        # CLASSIC tier keeps every check in this Region (STANDARD sends text across Regions,
+        # which this project doesn't allow). The API uses its working version (DRAFT): this
+        # stack is the only thing that changes it, through the reviewed pipeline.
+        guardrail_message = "This content isn't allowed on Family Foodie Book."
+        guardrail = bedrock.CfnGuardrail(
+            self, "ContentGuardrail",
+            name=f"{self.stack_name}-content",
+            description="Content rules for recipes, comments and display names",
+            blocked_input_messaging=guardrail_message,
+            blocked_outputs_messaging=guardrail_message,
+            content_policy_config=bedrock.CfnGuardrail.ContentPolicyConfigProperty(
+                filters_config=[
+                    bedrock.CfnGuardrail.ContentFilterConfigProperty(type=kind, input_strength=strength,
+                                                                     output_strength=strength)
+                    for kind, strength in GUARDRAIL_FILTERS.items()
+                ],
+                content_filters_tier_config=bedrock.CfnGuardrail.ContentFiltersTierConfigProperty(
+                    tier_name="CLASSIC"),
+            ),
+            word_policy_config=bedrock.CfnGuardrail.WordPolicyConfigProperty(
+                managed_word_lists_config=[bedrock.CfnGuardrail.ManagedWordsConfigProperty(type="PROFANITY")]),
+        )
+
         # ---- Python API ----
         api_logs = logs.LogGroup(self, "ApiFunctionLogs",
                                  retention=logs.RetentionDays.ONE_MONTH, removal_policy=RemovalPolicy.DESTROY)
@@ -295,11 +326,18 @@ class RecipeBookStack(Stack):
             # FastAPI + pydantic take longer to import than plain Python; more memory
             # also means more CPU on Lambda, which roughly halves cold-start time.
             memory_size=512,
-            timeout=Duration.seconds(10),
-            environment={"TABLE_NAME": table.table_name},
+            # A save can wait on the content check too (at most ~6 seconds when it's slow).
+            timeout=Duration.seconds(15),
+            environment={
+                "TABLE_NAME": table.table_name,
+                "GUARDRAIL_ID": guardrail.attr_guardrail_id,
+                "GUARDRAIL_VERSION": "DRAFT",
+            },
             log_group=api_logs,
         )
         table.grant_read_write_data(api_function)
+        api_function.add_to_role_policy(iam.PolicyStatement(
+            actions=["bedrock:ApplyGuardrail"], resources=[guardrail.attr_guardrail_arn]))
 
         http_api = apigw.HttpApi(
             self, "HttpApi",

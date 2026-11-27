@@ -46,6 +46,11 @@ These files are uploaded to S3 exactly as they are and served by CloudFront. The
   - On iPhone and iPad, which have no prompt, it opens a dialog explaining Share → Add to Home Screen. It's an info-only `confirmDialog()` (`cancelLabel: null` leaves out Cancel).
   - It's hidden where neither applies, and once the app is installed.
 - **`start()` registers `sw.js`** after the first page has drawn, so it never slows the first load.
+- **Saves can't be pressed twice** (`whileSaving()`): the buttons are disabled and the pressed one says "Saving…" until the server answers. Used by the recipe form, Post comment and Create family.
+  - The recipe form also sends a `submissionId` (`newSubmissionId()`, made once per form), so the server saves a repeat or retry only once.
+  - If the server answers 409 with a `recipeId` (already saved, or an identical recipe), the form opens that recipe with the server's message.
+  - `api()` errors carry `status` and the response body (`data`) for cases like this.
+- **Content-rule refusals** come back as ordinary 400 messages ("This recipe can't be public: …"), shown in the notice bar with the form left as typed. After sign-in, a sign-up name the server refused isn't sent again; the account keeps "Home cook".
 - **`PASSWORD_RULES`** mirrors the Cognito password policy, so the sign-up form can show a live checklist before submitting. It's kept in sync by hand with `infra/recipe_stack.py` and `backend/local_cognito.py`, with comments pointing to each other.
 - **`confirmDialog()`** uses a modal `<dialog>` (focus stays inside, the page behind is inert). Every way of closing it reports the answer immediately, because the browser's own `close` event can be delayed in background tabs. Destructive dialogs put focus on Cancel.
 - **The account menu is a disclosure** (a button plus a list of links), not an ARIA "menu", so Tab and Enter work like the rest of the page.
@@ -180,11 +185,27 @@ Only this folder is packaged into the Lambda function.
   - `with_sharing()` shapes the recipe item, and holds the draft rules: a draft needs only a title, anything shared must pass `require_complete()` (ingredients and steps), a draft being shared is re-dated to now so it enters the feeds as new, and a shared recipe can't become a draft again.
   - `save_recipe()` writes the recipe and its `SHARE` items in one transaction.
 - **`family_feed()` re-reads and re-checks each recipe** behind a family's `SHARE` items. Share items hold no recipe data, so there's nothing to keep in sync on edits, and a leftover share can never leak a recipe.
+- **Content rules live in two helpers.** `screen()` turns findings into a refusal (400), a crime message, or, when the check fails, a 503 for public text and a pass for private text. `refuse_links()` refuses web addresses. `screen_recipe()` applies them to every save of a recipe's text, at the level its new visibility needs. Display names are checked in `update_me()`, and sign-up names in `get_or_create_profile()` (`acceptable_name()`).
+- **Duplicates.** `create_recipe()` turns a `submissionId` into the recipe ID (`uuid5` with `SUBMISSION_NAMESPACE`, which must never change), returns the saved recipe for a repeat (`resubmitted()`), and refuses a recipe whose `content_key()` matches one the author has (`author_recipes()`). `add_comment()` returns the comment already saved for the same text within `DUPLICATE_COMMENT_SECONDS`. `ApiError` can carry extra fields, such as the `recipeId` a 409 points at.
 - **`can_view()`** lets a draft through only for its author. A draft holds no families and no feed key, so the older code would have refused it too, but the rule is written out so it doesn't depend on what else the item holds.
 - **`present()`** is the one place recipes are shaped for a viewer: current author names, and `familyIds` trimmed to the viewer's own families unless they wrote the recipe.
 - **`recipe_family_ids()`** reads both the new `familyIds` set and the old single `familyId`, so recipes saved before multi-family sharing keep working; they're upgraded the next time they're saved.
 - **`batch_get()`** wraps BatchGetItem's 100-key limit and its "unprocessed keys" retry, used by both names and feeds.
 - **Docs are off in Lambda** (`docs_url=None`). API Gateway only forwards the listed routes anyway, but `/docs` stays useful locally.
+
+### `backend/recipe_api/moderation.py`
+**What:** The content checks. `findings(texts, level)` asks the Amazon Bedrock guardrail (`ApplyGuardrail`) about the text and returns which rules it breaks:
+- `"public"` counts every finding: hate, insults, sexual content, violence, crime ("misconduct"), profanity;
+- `"private"` counts crime only.
+
+`find_link(texts)` finds web addresses in code, with no AWS call. `describe()` turns findings into words ("hateful content and insults"). A failed check raises `Unavailable`.
+
+**Why:**
+- **One guardrail, two levels.** Every check is one call, and the level only decides which findings count. Two guardrails would mean two resources to keep in step.
+- **All the text in one block**, split only past 20,000 characters. A guardrail "text unit" is 1,000 characters and the account has a per-second quota of them, so long recipes go in parts.
+- **Links in code, not in the guardrail**, so the rule is exact and testable. The bare-domain form is lowercase-only, so a missing space ("the dough.Top with cheese") isn't taken for a link.
+- **Fails fast**: two tries at most with short timeouts, since a save waits on it. Main decides what a failure means.
+- **A local stand-in.** Without `GUARDRAIL_ID` (tests and the local dev server), the words in `LOCAL_TEST_WORDS` (`testhate`, `testcrime`…) trigger findings, so every code path runs without AWS.
 
 ### `backend/recipe_api/ratelimit.py`
 **What:** The fixed-window rate limiter. `LIMITS` holds each bucket's maximum and window, and `check(table, bucket, identity)` does one atomic `ADD` on a counter item and returns a `Decision` (allowed, limit, remaining, retry-after).
@@ -285,10 +306,23 @@ On the first run it creates three test accounts (alice, bob and carol), sample r
 - upgrading old single-family profiles;
 - validation errors, dropped blank lines;
 - 429s and the per-IP limit.
+- duplicates: a repeated submission (including two arriving at once) saves once; the same submission with new content points at the first; an identical recipe is refused with a link to it; a repeated comment within 10 minutes is saved once;
+- content rules (with the local stand-in): public recipes and display names against every rule; crime refused everywhere, including drafts and comments; links refused on the public side only, and ordinary text not mistaken for one; a refused sign-up name becomes "Home cook"; when the check is down, public text waits (503) and family text is saved.
 
 **Why:**
 - **Testing through `handler()`** exercises the same path Lambda uses: Mangum, routing, claims from the event and error handlers. That's more realistic than calling functions directly.
 - **A fake clock** is used where order matters. Timestamps have one-second resolution, which once made a test pass by luck.
+
+### `backend/tests/test_moderation.py`
+**What:** `moderation.py` against a fake Bedrock client:
+- how the guardrail's answers are read (blocked findings count; detected-only findings and rules this site doesn't use don't);
+- public counts everything, private only crime;
+- long text is sent in parts, and empty text isn't sent at all;
+- a failed call becomes `Unavailable`;
+- the local stand-in;
+- links found, and ordinary recipe text ("Bake 20 min.Serve warm", "1.5 cups", "St. Louis-style") not mistaken for one.
+
+**Why:** The API tests use the local stand-in, so this is where reading Bedrock's real answer shape is tested, without calling AWS.
 
 ### `backend/tests/test_routes.py`
 **What:** Checks that the API Gateway route list in `infra/recipe_stack.py` matches the FastAPI routes exactly, and that only `/public/*` routes skip sign-in.
@@ -306,6 +340,7 @@ On the first run it creates three test accounts (alice, bob and carol), sample r
 - Each policy page has an "Effective" date and the support email address.
 - The sign-up form has both required checkboxes, and checks them before calling Cognito.
 - A token refresh that can't reach Cognito keeps the saved sign-in.
+- The recipe form sends a `submissionId` and handles a 409 that points at a saved recipe, and the recipe, comment and family forms use `whileSaving()`.
 - `manifest.json` is installable: name, standalone display, relative start URL, 192/512/maskable icons whose PNG sizes match what it declares, and colors that match the page.
 - `sw.js`'s `SHELL` lists every file in `frontend/`, and only those (plus `./` and `config.json`).
 - `service_worker.test.js` passes (`node --test`).
@@ -364,7 +399,8 @@ It tags everything `project=recipe-book`.
 - optional **custom domain**: an imported certificate, the canonical-host CloudFront Function, and Route 53 A/AAAA aliases;
 - **CloudFront distribution** with OAC, HTTPS redirect and `PRICE_CLASS_100`;
 - **Cognito user pool** (Lite, email sign-in, password policy, **RETAIN**) and its **web client** (no secret, `USER_PASSWORD_AUTH`, OAuth off, token revocation, 1-hour tokens, 30-day refresh);
-- **Lambda** (Python 3.13 ARM64, 512 MB, 10 s, one-month logs) with **local pip bundling**;
+- **Bedrock guardrail** (`ContentGuardrail`) for the content rules: the filter strengths in `GUARDRAIL_FILTERS`, AWS's profanity list, classic tier;
+- **Lambda** (Python 3.13 ARM64, 512 MB, 15 s, one-month logs) with **local pip bundling**, the guardrail's ID in `GUARDRAIL_ID`, and permission to call only that guardrail;
 - **HTTP API** with CORS for the site's one host, the Cognito authorizer, every route from `ROUTES`, stage throttling and JSON access logs;
 - **BucketDeployment** that uploads `frontend/` plus a generated `config.json` and clears the CloudFront cache;
 - optional **support mail** (`_support_mail`, with `supportForwardToParameter`): the SES domain identity with DKIM and MAIL FROM, the MX, SPF and DMARC records, a **RETAINed** mail bucket (365-day expiry), the forwarder Lambda, the receipt rules for `support@` and `dmarc-reports@`, and a custom resource that activates them;
@@ -377,6 +413,8 @@ It tags everything `project=recipe-book`.
 - **`disable_o_auth=True`.** Otherwise CDK quietly turns on OAuth flows with an `example.com` callback, which this site doesn't use.
 - **`prevent_user_existence_errors`**, so sign-in and reset errors don't reveal which emails have accounts.
 - **CSP `connect-src`** allows only this Region's API Gateway and Cognito endpoints.
+- **The guardrail is classic tier, named per stack.** The standard tier sends text across Regions, which this project doesn't allow. The name includes the stack's name, so a beta stack gets its own. The API uses its working version (`DRAFT`), because this stack is the only thing that changes it, through the reviewed pipeline.
+- **15-second Lambda timeout**, up from 10, because a save can now wait on the content check (at most about 6 seconds when it's slow).
 - **`PRICE_CLASS_100`** (North America and Europe edge locations) is the cheapest class and fits the audience.
 - **RETAIN only on data**: the table, the user pool and the mail bucket. Everything else can be rebuilt, so it's deleted with the stack.
 - **The domain is optional.** Without `context.domain`, the stack still deploys using the CloudFront address. That's useful for testing and was how the site first launched.

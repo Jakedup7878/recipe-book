@@ -123,6 +123,18 @@ def test_sign_up_requires_agreeing_to_both_policies():
     assert sign_up.index("!terms.checked || !privacy.checked") < sign_up.index('cognito("SignUp"')
 
 
+def test_saves_cant_be_pressed_twice_and_new_recipes_carry_a_submission_id():
+    # Three taps on a slow Publish once saved one recipe three times.
+    source = read("app.js")
+    form = source[source.index("async function recipeFormView("):source.index("// ---------- family pages")]
+    assert "newSubmissionId()" in form and "submissionId" in form
+    assert form.count("whileSaving(") == 1 and "error.status === 409 && error.data?.recipeId" in form
+    comments = source[source.index("async function recipeView("):source.index("async function recipeFormView(")]
+    assert "whileSaving([postButton]" in comments
+    families = source[source.index("async function familiesView("):source.index("async function familyDetailView(")]
+    assert "whileSaving([createButton]" in families
+
+
 def test_going_offline_keeps_you_signed_in():
     # A token refresh that can't reach Cognito must not clear the saved sign-in:
     # an installed app is often opened without a connection.

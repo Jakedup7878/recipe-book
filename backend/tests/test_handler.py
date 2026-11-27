@@ -220,7 +220,8 @@ def test_accounts_can_join_several_families(api, monkeypatch):
     status, shared = call(api, "POST /recipes", "bob", {**family_recipe, "familyIds": [riveras["familyId"]]})
     assert status == 201 and shared["familyIds"] == [riveras["familyId"]]
     # The older one-family field still works.
-    status, older = call(api, "POST /recipes", "bob", {**family_recipe, "familyId": riveras["familyId"]})
+    status, older = call(api, "POST /recipes", "bob",
+                         {**family_recipe, "title": "Older form", "familyId": riveras["familyId"]})
     assert status == 201 and older["familyIds"] == [riveras["familyId"]]
     call(api, "DELETE /recipes/{id}", "bob", id=older["recipeId"])
     # Editing it without naming families keeps it where it is.
@@ -508,6 +509,159 @@ def test_single_family_profiles_are_upgraded(api):
     status, after = call(api, "DELETE /families/{familyId}/members/{userId}", "alice", familyId=fid, userId="carol")
     assert status == 200 and "carol" not in [m["userId"] for m in after["members"]]
     assert call(api, "GET /me", "carol")[1]["familyIds"] == []
+
+
+# ---------- duplicate submissions ----------
+
+def test_a_repeated_submission_returns_the_recipe_already_saved(api, monkeypatch):
+    # Three taps on Publish while the server was slow once saved three copies.
+    body = {**RECIPE, "submissionId": "form-1234-abcd"}
+    statuses, ids = zip(*[(s, r["recipeId"]) for s, r in (call(api, "POST /recipes", "alice", body) for _ in range(3))])
+    assert statuses == (201, 201, 201) and len(set(ids)) == 1
+    assert len(call(api, "GET /me/recipes", "alice")[1]["recipes"]) == 1
+
+    # The same submission with different content isn't saved over the first: it points at it.
+    status, error = call(api, "POST /recipes", "alice", {**body, "steps": ["mix", "bake"]})
+    assert status == 409 and error["recipeId"] == ids[0]
+    # Another account's submission with the same ID is its own recipe.
+    status, bobs = call(api, "POST /recipes", "bob", body)
+    assert status == 201 and bobs["recipeId"] != ids[0]
+
+    # Two copies arriving at the same moment: neither sees the other before saving.
+    real_get_item = api.TABLE.get_item
+    first_look = iter([{}])
+    monkeypatch.setattr(api.TABLE, "get_item", lambda **kw: next(first_look, None) or real_get_item(**kw))
+    monkeypatch.setattr(api, "author_recipes", lambda user_id: [])
+    status, again = call(api, "POST /recipes", "alice", body)
+    assert status == 201 and again["recipeId"] == ids[0]
+    monkeypatch.undo()
+    assert len(call(api, "GET /me/recipes", "alice")[1]["recipes"]) == 1
+    assert call(api, "POST /recipes", "alice", {**body, "submissionId": "x"})[0] == 400  # too short to be one
+
+
+def test_an_identical_recipe_is_refused_and_points_at_the_first(api):
+    _, first = call(api, "POST /recipes", "alice", RECIPE)
+    # Case and spacing don't make it a different recipe, and neither does how it's shared.
+    copy = {**RECIPE, "title": "  PANCAKES ", "ingredients": ["Flour", "milk  "], "visibility": "draft"}
+    status, error = call(api, "POST /recipes", "alice", copy)
+    assert status == 409 and error["recipeId"] == first["recipeId"] and "already have" in error["message"]
+    # A real change is a new recipe, and someone else's identical recipe is theirs.
+    assert call(api, "POST /recipes", "alice", {**RECIPE, "steps": ["mix", "fry", "flip"]})[0] == 201
+    assert call(api, "POST /recipes", "bob", RECIPE)[0] == 201
+    # Deleting the first makes room for it again.
+    call(api, "DELETE /recipes/{id}", "alice", id=first["recipeId"])
+    assert call(api, "POST /recipes", "alice", RECIPE)[0] == 201
+
+
+def test_a_repeated_comment_is_saved_once(api, monkeypatch):
+    clock = [1_800_000_000_000]
+    monkeypatch.setattr(api, "now_ms", lambda: clock[0])
+    _, recipe = call(api, "POST /recipes", "alice", RECIPE)
+    first = call(api, "POST /recipes/{id}/comments", "bob", {"text": "Yum!"}, id=recipe["recipeId"])[1]
+    clock[0] += 5_000
+    status, again = call(api, "POST /recipes/{id}/comments", "bob", {"text": " yum! "}, id=recipe["recipeId"])
+    assert status == 201 and again["commentId"] == first["commentId"]
+    # Someone else saying the same thing is a new comment, and so is the same one much later.
+    call(api, "POST /recipes/{id}/comments", "carol", {"text": "Yum!"}, id=recipe["recipeId"])
+    clock[0] += api.DUPLICATE_COMMENT_SECONDS * 1000
+    call(api, "POST /recipes/{id}/comments", "bob", {"text": "Yum!"}, id=recipe["recipeId"])
+    texts = [(c["authorId"], c["text"]) for c in call(api, "GET /recipes/{id}/comments", "alice",
+                                                       id=recipe["recipeId"])[1]["comments"]]
+    assert texts == [("bob", "Yum!"), ("carol", "Yum!"), ("bob", "Yum!")]
+
+
+# ---------- content rules (the local stand-in flags words like "testhate") ----------
+
+def test_public_recipes_must_pass_every_content_rule(api):
+    _, family = call(api, "POST /families", "alice", {"name": "Washingtons"})
+    rude = {**RECIPE, "description": "For my testinsult of a brother"}
+    status, error = call(api, "POST /recipes", "alice", rude)
+    assert status == 400 and "can't be public" in error["message"] and "insults" in error["message"]
+    assert "share it with family" in error["message"]
+    # Families and drafts only get the crime check, so the same text is fine there.
+    status, private = call(api, "POST /recipes", "alice", {**rude, "visibility": "family"})
+    assert status == 201
+    assert call(api, "POST /recipes", "alice", {**rude, "title": "Draft", "visibility": "draft"})[0] == 201
+    # Moving it to Public, or editing a public recipe, is checked the same way, and nothing changes.
+    status, error = call(api, "PUT /recipes/{id}/sharing", "alice", {"visibility": "public"}, id=private["recipeId"])
+    assert status == 400 and "insults" in error["message"]
+    assert call(api, "GET /recipes/{id}", "alice", id=private["recipeId"])[1]["visibility"] == "family"
+    _, clean = call(api, "POST /recipes", "alice", {**RECIPE, "title": "Clean"})
+    status, error = call(api, "PUT /recipes/{id}", "alice", {**RECIPE, "steps": ["mix", "testswear", "fry"]},
+                         id=clean["recipeId"])
+    assert status == 400 and "profanity" in error["message"]
+    assert call(api, "GET /public/recipes/{id}", id=clean["recipeId"])[1]["steps"] == ["mix", "fry"]
+    # Several findings are listed together.
+    error = call(api, "POST /recipes", "alice", {**RECIPE, "title": "testhate testsexual"})[1]
+    assert "hateful content and sexual content" in error["message"]
+    assert family  # alice is in a family, so family recipes are possible
+
+
+def test_crime_is_refused_everywhere(api):
+    call(api, "POST /families", "alice", {"name": "Washingtons"})
+    crime = {**RECIPE, "steps": ["testcrime"]}
+    for visibility in ("public", "family", "draft"):
+        status, error = call(api, "POST /recipes", "alice", {**crime, "visibility": visibility})
+        assert status == 400 and "encourages crime" in error["message"], visibility
+    _, recipe = call(api, "POST /recipes", "alice", RECIPE)
+    status, error = call(api, "POST /recipes/{id}/comments", "bob", {"text": "testcrime"}, id=recipe["recipeId"])
+    assert status == 400 and "encourages crime" in error["message"]
+    # Comments aren't otherwise filtered.
+    assert call(api, "POST /recipes/{id}/comments", "bob", {"text": "testinsult"}, id=recipe["recipeId"])[0] == 201
+
+
+def test_web_links_are_refused_on_the_public_side_only(api):
+    _, family = call(api, "POST /families", "alice", {"name": "Washingtons"})
+    for link in ("https://deals.example/win", "www.example.org", "bit.ly/abc123"):
+        status, error = call(api, "POST /recipes", "alice", {**RECIPE, "description": f"See {link} for more"})
+        assert status == 400 and "web links" in error["message"] and link.split("/")[0] in error["message"], link
+    linked = {**RECIPE, "description": "Adapted from https://grandmas-kitchen.example"}
+    status, private = call(api, "POST /recipes", "alice", {**linked, "visibility": "family"})
+    assert status == 201
+    assert call(api, "PUT /recipes/{id}/sharing", "alice", {"visibility": "public"}, id=private["recipeId"])[0] == 400
+    # Comments: links are refused on public recipes and fine on family ones.
+    _, public = call(api, "POST /recipes", "alice", RECIPE)
+    status, error = call(api, "POST /recipes/{id}/comments", "bob", {"text": "Buy at shop.example.com"},
+                         id=public["recipeId"])
+    assert status == 400 and "web links" in error["message"]
+    assert call(api, "POST /recipes/{id}/comments", "alice", {"text": "Video: https://youtu.be/x"},
+                id=private["recipeId"])[0] == 201
+    # Ordinary recipe text isn't mistaken for a link.
+    plain = {**RECIPE, "title": "Plain", "steps": ["Bake 20 min.Serve warm", "Knead the dough.Top with cheese",
+                                                  "Use 1.5 cups, e.g. whole milk"]}
+    assert call(api, "POST /recipes", "alice", plain)[0] == 201
+    assert family
+
+
+def test_display_names_must_pass_every_content_rule(api):
+    call(api, "GET /me", "alice")
+    status, error = call(api, "PUT /me", "alice", {"displayName": "testinsult"})
+    assert status == 400 and "display name isn't allowed" in error["message"] and "insults" in error["message"]
+    status, error = call(api, "PUT /me", "alice", {"displayName": "cheap-pills.com"})
+    assert status == 400 and "web links" in error["message"]
+    assert call(api, "GET /me", "alice")[1]["displayName"] == "alice"
+    assert call(api, "PUT /me", "alice", {"displayName": "Alice W"})[1]["displayName"] == "Alice W"
+    # A sign-up name that breaks the rules is replaced; they can choose another on their profile.
+    assert api.get_or_create_profile({"sub": "fay", "email": "fay@example.com", "name": "testhate"})[
+        "displayName"] == "Home cook"
+    assert api.get_or_create_profile({"sub": "gus", "email": "gus@example.com", "name": "gus.com"})[
+        "displayName"] == "Home cook"
+
+
+def test_when_the_check_is_down_public_text_waits_and_family_text_is_saved(api, monkeypatch):
+    _, family = call(api, "POST /families", "alice", {"name": "Washingtons"})
+
+    def down(texts, level):
+        raise api.moderation.Unavailable("throttled")
+    monkeypatch.setattr(api.moderation, "findings", down)
+    status, error = call(api, "POST /recipes", "alice", RECIPE)
+    assert status == 503 and "Try again" in error["message"] and "draft" in error["message"]
+    assert call(api, "GET /public/recipes")[1]["recipes"] == []
+    assert call(api, "POST /recipes", "alice", {**RECIPE, "visibility": "family"})[0] == 201
+    assert call(api, "PUT /me", "alice", {"displayName": "Alice W"})[0] == 503
+    # A new account keeps its sign-up name rather than failing to be set up.
+    assert api.get_or_create_profile({"sub": "hal", "email": "hal@example.com", "name": "Hal"})["displayName"] == "Hal"
+    assert family
 
 
 def test_validation_errors(api):

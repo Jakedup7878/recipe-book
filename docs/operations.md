@@ -33,6 +33,7 @@ infra\.venv\Scripts\python.exe backend\local_dev.py
 - **Sign-up and reset codes** are printed in the terminal; no email is sent.
 - **Data** is saved in `backend\.localdata\` and survives restarts. Use `--reset` to start over and `--empty` for a first run without sample data.
 - **A different port:** set `$env:PORT = "8002"` first.
+- **Content rules locally:** there's no guardrail, so a stand-in flags test words instead: `testhate`, `testinsult`, `testsexual`, `testviolence`, `testcrime`, `testswear`. Put one in a public recipe to see a refusal. Links are checked the same way as live.
 - **In the Claude desktop app**, the `recipe-book-local` entry in `.claude/launch.json` starts the same server in the preview pane.
 
 ## 3. Run the tests
@@ -91,6 +92,20 @@ The site is installable (Android, iPhone, desktop Chrome and Edge), and `fronten
 
   Service workers need HTTPS, except on `localhost`, which is why the local server works.
 - **Install it on a phone:** Android Chrome → menu → *Install app* (or the footer's *Install the app*). iPhone Safari → Share → *Add to Home Screen*.
+
+### Content rules (the guardrail)
+
+Recipes, comments and display names are checked by the `RecipeBook-content` Bedrock guardrail before they're saved (see [architecture.md §4](architecture.md#4-security-model)).
+
+- **Strengths** are in `GUARDRAIL_FILTERS` in `infra/recipe_stack.py` (`LOW`, `MEDIUM` or `HIGH`). `test_content_guardrail_stays_in_the_region_and_only_the_api_uses_it` pins them, so a change is deliberate.
+- **Try new settings before shipping them.** On 2026-11-27 the current settings were tried on a temporary guardrail:
+  - 22 cooking phrases ("kill the heat", "butcher the chicken", "stab the potatoes", "moonshine cherries", "slaughterhouse-style burgers"…): all passed;
+  - 7 harmful samples (insult, hate, threat, two crime, profanity, sexual): all blocked;
+  - every live recipe and display name: all passed.
+
+  To repeat it, create a guardrail with the new strengths (`aws bedrock create-guardrail`, classic tier), run text through `aws bedrock-runtime apply-guardrail --source INPUT`, and delete it. It costs nothing to create; checks cost about $0.15 per 1,000 text units of 1,000 characters.
+- **Watch for ordinary recipes being refused.** The API logs `Content refused (public): VIOLENCE`, the rule but never the text. Search the `RecipeBook-ApiFunctionLogs…` log group for `Content refused`. If someone reports a refusal of ordinary text, lower that rule's strength one step, try it as above, and ship it.
+- **"We couldn't check this"** means the guardrail call failed (logged as `Content check unavailable`). Public text is refused until it works again; family text is saved unchecked.
 
 ### Changing the database (indexes and keys)
 
@@ -211,6 +226,9 @@ Quick live checks: `https://familyfoodiebook.com/` returns 200; `/favicon.ico`, 
 | `aws cloudformation describe-stack-resources` doesn't list a resource you know exists | That command returns at most 100 resources, and this stack has more | Use `aws cloudformation list-stack-resources`, which pages through all of them |
 | Push to GitHub asks for credentials or fails | A stale stored credential | Push from a terminal; Git Credential Manager opens a browser sign-in |
 | Local server won't start: port in use | An old server process is still running | Stop it, or set `$env:PORT` to another port |
+| A public recipe with ordinary cooking words is refused ("…contains violence") | That guardrail filter is too strict for the wording | Lower its strength in `GUARDRAIL_FILTERS` after trying it (§4, *Content rules*) |
+| Saving says "We couldn't check this just now" | The guardrail call failed or was throttled (`Content check unavailable` in the API log) | Wait and retry. If it keeps happening, check the Bedrock service quotas for `ApplyGuardrail` text units in us-east-2 |
+| A recipe appears twice | Before 2026-11-27, a slow Publish could be tapped again | Now prevented; delete the extra copy from its page (its author) or, for someone else's, by its key in DynamoDB after checking nothing is under it |
 | Console shows `403 /something` on the live site | The file doesn't exist (private S3 answers 403 for missing files) | Add the file to `frontend/`; `test_frontend.py` checks linked files exist |
 | An installed app still shows the old version after a deploy | It was opened without a connection, so it used its saved copies | Close it fully and reopen it while online. In desktop Chrome, DevTools → *Application* → *Service workers* → *Update* (or *Unregister*) |
 | The service worker didn't install (DevTools → *Application* shows an error) | A file in `SHELL` couldn't be downloaded, so the whole install was abandoned | Check every `SHELL` entry exists; `test_frontend.py` checks this for everything except `config.json`, which the deploy writes |

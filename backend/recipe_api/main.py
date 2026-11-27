@@ -18,6 +18,9 @@ Single-table layout (pk / sk):
 
 Indexes: gsi1 (gsi1pk, gsi1sk) holds the feeds; byAuthor (authorId, createdAt)
 finds everything one account wrote (recipes, and comments, which are skipped).
+
+Text is checked before it's saved (moderation.py): public recipes and display names
+against every content rule and for web links, everything else for crime only.
 """
 
 import datetime
@@ -37,6 +40,7 @@ from mangum import Mangum
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+import moderation
 import ratelimit
 
 IN_LAMBDA = "AWS_LAMBDA_FUNCTION_NAME" in os.environ
@@ -45,6 +49,10 @@ FEED_LIMIT = 50
 MY_RECIPES_LIMIT = 500  # "My recipes" has no paging yet
 MAX_FAMILIES = 10  # per account; keeps the home feed to a handful of queries
 INVITE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+# A recipe form's submissionId becomes its recipe ID through this (uuid5), so the same
+# submission always names the same recipe. Never change it: old IDs would stop matching.
+SUBMISSION_NAMESPACE = uuid.UUID("5d3f6a0e-2c4b-4f7e-9a51-7b0c2e8d4f16")
+DUPLICATE_COMMENT_SECONDS = 600  # the same comment posted again within this is saved once
 
 app = FastAPI(
     title="Recipe Book API",
@@ -60,16 +68,17 @@ app = FastAPI(
 # ---------- errors ----------
 
 class ApiError(Exception):
-    def __init__(self, status, message, headers=None):
+    def __init__(self, status, message, headers=None, **fields):
         super().__init__(message)
         self.status = status
         self.message = message
         self.headers = headers
+        self.fields = fields  # extra keys for the JSON body, e.g. recipeId
 
 
 @app.exception_handler(ApiError)
 def api_error_handler(request, error: ApiError):
-    return JSONResponse({"message": error.message}, status_code=error.status, headers=error.headers)
+    return JSONResponse({"message": error.message, **error.fields}, status_code=error.status, headers=error.headers)
 
 
 @app.exception_handler(StarletteHTTPException)
@@ -159,6 +168,10 @@ class RecipeIn(BaseModel):
                                                       "Optional when you're in exactly one family, and when "
                                                       "editing (it then stays shared as it is).")
     familyId: str | None = Field(None, description="Deprecated: one family, the same as familyIds=[familyId].")
+    submissionId: str | None = Field(
+        None, pattern=r"^[A-Za-z0-9-]{8,64}$",
+        description="New recipes only: a random ID the form makes once. Sending it again (a second tap, or a "
+                    "retry after a dropped connection) returns the recipe already saved instead of a copy.")
 
 
 class Sharing(BaseModel):
@@ -303,6 +316,10 @@ def now_iso():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
+def now_ms():
+    return int(time.time() * 1000)
+
+
 def is_conditional_failure(error):
     return error.response["Error"]["Code"] in ("ConditionalCheckFailedException", "TransactionCanceledException")
 
@@ -326,6 +343,43 @@ def transact(items, conflict_message):
         if is_conditional_failure(error):
             raise ApiError(409, conflict_message)
         raise
+
+
+# ---------- content rules (the checks themselves are in moderation.py) ----------
+
+CRIME = "it looks like it encourages crime, which the Terms of Service don't allow anywhere on the site."
+
+
+def screen(texts, level, refusal, fix=""):
+    """Refuses (400) text that breaks the rules for `level`: "public" (every rule) for what
+    anyone can see, "private" (crime only) for families and drafts. `refusal` opens the
+    message, e.g. "This recipe can't be public"; `fix` says what to do instead.
+
+    When the check itself fails, public text is refused for now (503) and private text is
+    let through, so an outage can't put unchecked text in public or stop family use.
+    """
+    try:
+        found = moderation.findings(texts, level)
+    except moderation.Unavailable as error:
+        print(f"Content check unavailable ({level} text {'saved unchecked' if level == 'private' else 'refused'}): "
+              f"{error}")
+        if level == "private":
+            return
+        raise ApiError(503, "We couldn't check this just now. Try again in a minute"
+                            f"{', or save it as a draft for now' if 'recipe' in refusal else ''}.")
+    if found:
+        # Which rules, never the text: enough to notice ordinary recipes being refused.
+        print(f"Content refused ({level}): {', '.join(found)}")
+    if "MISCONDUCT" in found:
+        raise ApiError(400, f"{refusal}: {CRIME}")
+    if found:
+        raise ApiError(400, f"{refusal}: it looks like it contains {moderation.describe(found)}. {fix}".strip())
+
+
+def refuse_links(texts, subject, fix):
+    link = moderation.find_link(texts)
+    if link:
+        raise ApiError(400, f'{subject} can\'t include web links (found "{link}"). {fix}')
 
 
 # ---------- profiles ----------
@@ -360,7 +414,10 @@ def get_or_create_profile(claims):
         return {**item, "familyIds": sorted(family_ids(item))}
     email = claims.get("email", "")
     # The name chosen on the sign-up page arrives as Cognito's standard `name` claim.
-    name = (claims.get("name") or "").strip() or email.split("@")[0] or "cook"
+    name = (claims.get("name") or "").strip()[:40]
+    if name and not acceptable_name(name):
+        name = "Home cook"  # they can choose another on their profile page, where it's checked
+    name = name or email.split("@")[0] or "cook"
     item = {
         **key,
         "userId": claims["sub"],
@@ -377,6 +434,17 @@ def get_or_create_profile(claims):
     return item
 
 
+def acceptable_name(name):
+    """For a new account's sign-up name: False if it breaks the public rules. If the
+    check can't be done the name is kept, rather than stopping the account being set up."""
+    if moderation.find_link([name]):
+        return False
+    try:
+        return not moderation.findings([name], "public")
+    except moderation.Unavailable:
+        return True
+
+
 @app.get("/me", response_model=Profile, tags=["profile"])
 def get_me(profile: Reader):
     return profile
@@ -384,6 +452,10 @@ def get_me(profile: Reader):
 
 @app.put("/me", response_model=Profile, tags=["profile"])
 def update_me(update: ProfileUpdate, profile: Writer):
+    # Display names are shown publicly, beside public recipes and comments.
+    if update.displayName != profile["displayName"]:
+        refuse_links([update.displayName], "A display name", "Choose another name.")
+        screen([update.displayName], "public", "That display name isn't allowed", "Choose another name.")
     TABLE.update_item(
         Key={"pk": profile["pk"], "sk": "PROFILE"},
         UpdateExpression="SET displayName = :n",
@@ -532,6 +604,44 @@ def with_sharing(item, visibility, families, previous=None):
     return item
 
 
+RECIPE_FIX = "Edit it, or save it as a draft or share it with family instead."
+
+
+def recipe_texts(recipe):
+    return [recipe.get("title", ""), recipe.get("description", ""), *recipe.get("ingredients", []),
+            *recipe.get("steps", [])]
+
+
+def screen_recipe(item):
+    """Every save of a recipe's text goes through here, with its new visibility: public
+    recipes get every content rule and no links; family recipes and drafts only the crime check."""
+    texts = recipe_texts(item)
+    if item["visibility"] == "public":
+        refuse_links(texts, "A public recipe", "Remove it, or share the recipe with family instead.")
+        screen(texts, "public", "This recipe can't be public", RECIPE_FIX)
+    else:
+        screen(texts, "private", "This recipe can't be saved")
+
+
+def content_key(recipe):
+    """What a person wrote, ignoring case and spacing. Recipes with equal keys are the same recipe."""
+    def tidy(value):
+        return " ".join(str(value).split()).casefold()
+    return (tidy(recipe.get("title", "")), tidy(recipe.get("description", "")),
+            tuple(map(tidy, recipe.get("ingredients", []))), tuple(map(tidy, recipe.get("steps", []))))
+
+
+def resubmitted(earlier, written, visibility, profile):
+    """The answer to a submission that was already saved: the saved recipe when this is
+    the same recipe again, otherwise a 409 that points at it."""
+    if earlier["authorId"] != profile["userId"]:
+        raise ApiError(409, "This recipe was already saved.")
+    if earlier["visibility"] == visibility and content_key(earlier) == content_key(written):
+        return present([earlier], profile)[0]
+    raise ApiError(409, "This recipe was already saved. Open it to make more changes.",
+                   recipeId=earlier["recipeId"])
+
+
 def share_item(recipe, family_id):
     # Holds no recipe data: family feeds read the recipe itself (see family_feed).
     return {"pk": recipe["pk"], "sk": f"SHARE#{family_id}", "recipeId": recipe["recipeId"], "familyId": family_id,
@@ -590,20 +700,41 @@ def newest_first(recipes):
 
 @app.post("/recipes", response_model=Recipe, status_code=201, tags=["recipes"])
 def create_recipe(recipe_in: RecipeIn, profile: Writer):
+    written = recipe_in.model_dump(exclude={"visibility", "familyIds", "familyId", "submissionId"})
+    # Duplicates. A form's submissionId always names the same recipe ID, so a second tap or a
+    # retry gets the recipe already saved; and a recipe identical to one you have is refused.
+    submission = recipe_in.submissionId
+    recipe_id = uuid.uuid5(SUBMISSION_NAMESPACE, f"{profile['userId']}:{submission}").hex if submission \
+        else uuid.uuid4().hex
+    if submission:
+        earlier = TABLE.get_item(Key={"pk": f"RECIPE#{recipe_id}", "sk": "META"}).get("Item")
+        if earlier:
+            return resubmitted(earlier, written, recipe_in.visibility, profile)
+    same = next((r for r in author_recipes(profile["userId"]) if content_key(r) == content_key(written)), None)
+    if same:
+        raise ApiError(409, f'You already have this recipe ("{same["title"]}"), so it wasn\'t saved again.',
+                       recipeId=same["recipeId"])
+
     families = chosen_families(recipe_in.visibility, requested_families(recipe_in), profile)
-    recipe_id = uuid.uuid4().hex
     created = now_iso()
     item = with_sharing({
         "pk": f"RECIPE#{recipe_id}",
         "sk": "META",
         "recipeId": recipe_id,
-        **recipe_in.model_dump(exclude={"visibility", "familyIds", "familyId"}),
+        **written,
         "authorId": profile["userId"],
         "authorName": profile["displayName"],
         "createdAt": created,
         "updatedAt": created,
     }, recipe_in.visibility, families)
-    save_recipe(item, set(), {"ConditionExpression": "attribute_not_exists(pk)"})
+    screen_recipe(item)
+    try:
+        save_recipe(item, set(), {"ConditionExpression": "attribute_not_exists(pk)"})
+    except ApiError as error:
+        if error.status != 409 or not submission:
+            raise
+        # Two copies of one submission arrived at the same moment, and the other one saved it.
+        return resubmitted(load_recipe(recipe_id), written, recipe_in.visibility, profile)
     return present([item], profile)[0]
 
 
@@ -621,11 +752,16 @@ def list_recipes(profile: Reader):
 @app.get("/me/recipes", response_model=RecipeList, tags=["recipes"],
          summary="Every recipe you've written, public, family-only and drafts, newest first")
 def my_recipes(profile: Reader):
+    return {"recipes": present(newest_first(author_recipes(profile["userId"])), profile)}
+
+
+def author_recipes(user_id):
+    """Every recipe one account wrote (up to MY_RECIPES_LIMIT), in no particular order."""
     recipes, page = [], {}
     while len(recipes) < MY_RECIPES_LIMIT:
         result = TABLE.query(
             IndexName="byAuthor",
-            KeyConditionExpression=Key("authorId").eq(profile["userId"]),
+            KeyConditionExpression=Key("authorId").eq(user_id),
             FilterExpression=Attr("sk").eq("META"),  # the index also holds your comments
             ScanIndexForward=False,
             **page,
@@ -634,7 +770,7 @@ def my_recipes(profile: Reader):
         if "LastEvaluatedKey" not in result:
             break
         page = {"ExclusiveStartKey": result["LastEvaluatedKey"]}
-    return {"recipes": present(newest_first(recipes)[:MY_RECIPES_LIMIT], profile)}
+    return recipes[:MY_RECIPES_LIMIT]
 
 
 @app.get("/recipes/{id}", response_model=Recipe, tags=["recipes"])
@@ -652,6 +788,7 @@ def update_recipe(id: str, recipe_in: RecipeIn, profile: Writer):
         "authorName": profile["displayName"],
         "updatedAt": now_iso(),
     }, recipe_in.visibility, families, previous=recipe)
+    screen_recipe(item)
     save_recipe(item, recipe_family_ids(recipe), {"ConditionExpression": "authorId = :a",
                                                   "ExpressionAttributeValues": {":a": profile["userId"]}})
     return present([item], profile)[0]
@@ -666,6 +803,7 @@ def share_recipe(id: str, sharing: Sharing, profile: Writer):
     recipe = own_recipe(id, profile, "share")
     families = chosen_families(sharing.visibility, sharing.familyIds, profile, recipe)
     item = with_sharing(recipe, sharing.visibility, families, previous=recipe)
+    screen_recipe(item)
     save_recipe(item, recipe_family_ids(recipe), {"ConditionExpression": "authorId = :a",
                                                   "ExpressionAttributeValues": {":a": profile["userId"]}})
     return present([item], profile)[0]
@@ -702,7 +840,19 @@ def add_comment(id: str, comment_in: CommentIn, profile: Commenter):
     recipe = visible_recipe(id, profile)
     if recipe["visibility"] == "draft":
         raise ApiError(400, "Share this recipe before commenting on it.")
-    comment_id = f"{int(time.time() * 1000):013d}{uuid.uuid4().hex[:8]}"
+    # The same comment from the same person again within a few minutes (a second tap, or a
+    # retry) is the one already saved. Comment IDs start with the time, so this reads only
+    # the recipe's newest comments.
+    since = f"COMMENT#{now_ms() - DUPLICATE_COMMENT_SECONDS * 1000:013d}"
+    recent = TABLE.query(KeyConditionExpression=Key("pk").eq(recipe["pk"]) & Key("sk").between(since, "COMMENT#~"))
+    tidy = " ".join(comment_in.text.split()).casefold()
+    for comment in recent["Items"]:
+        if comment["authorId"] == profile["userId"] and " ".join(comment["text"].split()).casefold() == tidy:
+            return with_current_names([comment])[0]
+    if recipe["visibility"] == "public":
+        refuse_links([comment_in.text], "A comment on a public recipe", "Remove it and post again.")
+    screen([comment_in.text], "private", "This comment can't be posted")
+    comment_id = f"{now_ms():013d}{uuid.uuid4().hex[:8]}"
     item = {
         "pk": recipe["pk"],
         "sk": f"COMMENT#{comment_id}",
