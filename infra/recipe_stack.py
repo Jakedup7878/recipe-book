@@ -5,12 +5,14 @@ from pathlib import Path
 
 import jsii
 from aws_cdk import (
+    ArnFormat,
     BundlingOptions,
     CfnOutput,
     Duration,
     ILocalBundling,
     RemovalPolicy,
     Stack,
+    TimeZone,
     aws_apigatewayv2 as apigw,
     aws_apigatewayv2_authorizers as authorizers,
     aws_apigatewayv2_integrations as integrations,
@@ -27,6 +29,8 @@ from aws_cdk import (
     aws_route53_targets as route53_targets,
     aws_s3 as s3,
     aws_s3_deployment as s3deploy,
+    aws_scheduler as scheduler,
+    aws_scheduler_targets as scheduler_targets,
     aws_ses as ses,
     aws_ses_actions as ses_actions,
     custom_resources as cr,
@@ -37,6 +41,7 @@ ROOT = Path(__file__).resolve().parent.parent
 API_SOURCE = ROOT / "backend" / "recipe_api"
 MAIL_FORWARDER_SOURCE = ROOT / "backend" / "mail_forwarder"
 MAIL_RETENTION_DAYS = 365  # raw support mail and DMARC reports in the mail bucket
+METRICS_REPORT_SOURCE = ROOT / "backend" / "metrics_report"
 # Content filter strengths for the guardrail backend/recipe_api/moderation.py uses. Tried
 # before use on cooking language ("kill the heat", "butcher the chicken") and on harmful
 # samples; see docs/operations.md before changing them.
@@ -138,6 +143,9 @@ class RecipeBookStack(Stack):
         Optional `supportForwardToParameter`: the name of a Parameter Store String holding the
         inbox that support@<name> forwards to. With it, SES receives mail for the domain; see
         docs/operations.md. The parameter is created by hand so the address stays out of Git.
+
+        Optional `weeklyReportToParameter` (needs the support mail): a Parameter Store String
+        holding the inbox that gets the Monday metrics email, sent from reports@<name>.
         """
         super().__init__(scope, construct_id, **kwargs)
 
@@ -399,6 +407,9 @@ class RecipeBookStack(Stack):
         forward_to_parameter = (domain or {}).get("supportForwardToParameter")
         if domain and forward_to_parameter:
             self._support_mail(zone, apex, forward_to_parameter)
+            report_to_parameter = domain.get("weeklyReportToParameter")
+            if report_to_parameter:
+                self._weekly_report(apex, report_to_parameter, table, user_pool, access_logs)
 
     def _support_mail(self, zone, apex, forward_to_parameter):
         """support@ is received by SES, kept in S3 and forwarded to the owner's inbox.
@@ -500,3 +511,54 @@ class RecipeBookStack(Stack):
         )
 
         CfnOutput(self, "MailBucketName", value=mail_bucket.bucket_name)
+
+    def _weekly_report(self, apex, report_to_parameter, table, user_pool, access_logs):
+        """Every Monday at 8 a.m. Central, email the owner last week's totals (report.py)."""
+        report_logs = logs.LogGroup(self, "WeeklyReportLogs",
+                                    retention=logs.RetentionDays.ONE_MONTH, removal_policy=RemovalPolicy.DESTROY)
+        report = lambda_.Function(
+            self, "WeeklyReport",
+            runtime=LAMBDA_RUNTIME,
+            architecture=lambda_.Architecture.ARM_64,
+            handler="report.handler",
+            code=lambda_.Code.from_asset(str(METRICS_REPORT_SOURCE), exclude=["__pycache__", "*.pyc"]),
+            memory_size=256,
+            timeout=Duration.minutes(3),  # a table scan and two Logs Insights queries
+            environment={
+                "TABLE_NAME": table.table_name,
+                "USER_POOL_ID": user_pool.user_pool_id,
+                "ACCESS_LOG_GROUP": access_logs.log_group_name,
+                "FROM_ADDRESS": f"Family Foodie Book reports <reports@{apex}>",
+                "REPLY_TO_ADDRESS": f"support@{apex}",
+                "REPORT_TO_PARAMETER": report_to_parameter,
+            },
+            log_group=report_logs,
+        )
+        table.grant_read_data(report)
+        report.add_to_role_policy(iam.PolicyStatement(
+            actions=["cognito-idp:ListUsers"], resources=[user_pool.user_pool_arn]))
+        # Logs Insights on the API access logs only; GetQueryResults has no resource-level form.
+        report.add_to_role_policy(iam.PolicyStatement(
+            actions=["logs:StartQuery"],
+            resources=[access_logs.log_group_arn,
+                       self.format_arn(service="logs", resource="log-group", resource_name=access_logs.log_group_name,
+                                       arn_format=ArnFormat.COLON_RESOURCE_NAME)]))
+        report.add_to_role_policy(iam.PolicyStatement(actions=["logs:GetQueryResults"], resources=["*"]))
+        report.add_to_role_policy(iam.PolicyStatement(
+            actions=["ssm:GetParameter"],
+            resources=[self.format_arn(service="ssm", resource="parameter",
+                                       resource_name=report_to_parameter.lstrip("/"))]))
+        # Same reasoning as the forwarder: in the SES sandbox the recipient is checked too.
+        report.add_to_role_policy(iam.PolicyStatement(
+            actions=["ses:SendEmail"],
+            resources=[self.format_arn(service="ses", resource="identity", resource_name="*")]))
+
+        scheduler.Schedule(
+            self, "WeeklyReportSchedule",
+            description="Monday metrics email to the owner",
+            schedule=scheduler.ScheduleExpression.cron(
+                minute="0", hour="8", week_day="MON", time_zone=TimeZone.AMERICA_CHICAGO),
+            target=scheduler_targets.LambdaInvoke(report, retry_attempts=2),
+        )
+
+        CfnOutput(self, "WeeklyReportFunction", value=report.function_name)

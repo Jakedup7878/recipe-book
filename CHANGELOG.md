@@ -2,6 +2,35 @@
 
 Notable changes to Recipe Book. Newest first.
 
+## 2026-11-28: Weekly metrics email
+
+### What changed
+
+- **Every Monday at 8:00 a.m. Central, the owner gets an email** with the last 7 days, compared with the 7 before:
+  - **visitors**: distinct IP addresses that used the site, plus requests to the API;
+  - **new accounts**, and how many aren't confirmed yet;
+  - **new recipes**, split into public, family and draft;
+  - **new families** and **new comments**;
+  - all-time totals for accounts, recipes, families and comments.
+- New Lambda `backend/metrics_report/report.py`, run by EventBridge Scheduler (`America/Chicago`, so daylight saving time doesn't move it). It reads:
+  - visitors from one Logs Insights query per week on the API access logs the site already keeps for 30 days;
+  - accounts from Cognito, listed without attributes, so no email addresses are read;
+  - everything else from `createdAt`, in a four-field table scan.
+- **Only totals are sent.** It's sent from `reports@familyfoodiebook.com` (Reply-To support@) to the inbox in Parameter Store `/recipe-book/report-to`, which was created by hand so the address stays out of Git.
+- **Permissions:** read-only on the table, `ListUsers` on the user pool, Logs Insights only on the API access logs, its one parameter, and SES sending.
+- Turned on by `weeklyReportToParameter` in `cdk.json` → `context.domain`. It needs the support mail, because it sends from the verified domain.
+- **Privacy Policy** (effective November 28, 2026), so it stays accurate:
+  - the short version now says "no analytics tools" and that the site counts totals, such as visitors each week, from its own logs and never who you are;
+  - the request-logs paragraph says the same.
+- The pipeline's bandit scan now covers `backend/metrics_report`.
+- **Docs:** [operations.md §8](docs/operations.md) ("Weekly metrics email": what's counted, sending one now, changing the inbox or time, turning it off, cost), `files.md`, `architecture.md` (decision 23, costs).
+
+### Tests
+
+- New `backend/tests/test_metrics_report.py` (6 tests): the week windows; counting by kind, week and visibility (skipping shares, memberships, profiles and rate counters); the email's numbers, sender and Reply-To; Cognito asked for no attributes, the scan reading four fields and following pages, and the log query times; a failed log query sending nothing.
+- `infra/tests/test_recipe_stack.py` (3 new tests): the Monday 8:00 Central schedule; the report can read but not write the table, call only `ListUsers` on Cognito, and query only the API access logs; nothing is created without the setting.
+- Full suite: 121 passed; bandit is clean. `cdk diff` against the live stack: 7 resources added (the report, its schedule, roles and log group), and the site upload refreshed for the Privacy Policy. Nothing else changed.
+
 ## 2026-11-27: Duplicate protection and content rules
 
 ### Why

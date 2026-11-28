@@ -42,7 +42,7 @@ infra\.venv\Scripts\python.exe backend\local_dev.py
 infra\.venv\Scripts\python.exe -m pytest backend/tests infra/tests -q
 ```
 
-There are 72 tests: API behavior, route parity between the gateway and FastAPI, frontend checks, the local dev server, the support@ mail forwarder, and both CDK stacks. The pipeline runs the same command; Node.js must be installed or the two JavaScript syntax checks are skipped.
+There are 121 tests: API behavior, route parity between the gateway and FastAPI, frontend checks, the local dev server, the support@ mail forwarder, the weekly metrics email, and both CDK stacks. The pipeline runs the same command; Node.js must be installed or the two JavaScript syntax checks are skipped.
 
 ### Security scans
 
@@ -50,13 +50,13 @@ The pipeline's Test stage also runs two scanners after the tests. Either one fai
 
 ```
 infra\.venv\Scripts\python.exe -m pip_audit -r backend/recipe_api/requirements.txt --progress-spinner off
-infra\.venv\Scripts\python.exe -m bandit -r backend/recipe_api backend/mail_forwarder -q --severity-level medium
+infra\.venv\Scripts\python.exe -m bandit -r backend/recipe_api backend/mail_forwarder backend/metrics_report -q --severity-level medium
 ```
 
 (Install them first with `infra\.venv\Scripts\python.exe -m pip install -r backend\requirements-dev.txt`.)
 
 - **pip-audit** resolves the Lambda's packages (FastAPI, Mangum, pydantic, and everything they pull in) the same way the Lambda build does, and looks each one up in the public vulnerability databases. It needs internet access.
-- **bandit** reads the Python that runs in AWS (`backend/recipe_api`, `backend/mail_forwarder`) for risky patterns such as shell calls, `eval` or weak hashing. The build fails on medium and high findings. Low findings, mostly noise like an empty `except`, are not checked.
+- **bandit** reads the Python that runs in AWS (`backend/recipe_api`, `backend/mail_forwarder`, `backend/metrics_report`) for risky patterns such as shell calls, `eval` or weak hashing. The build fails on medium and high findings. Low findings, mostly noise like an empty `except`, are not checked.
 - Both were clean when they were added on 2026-10-29. So a failure always means something new: a newly published vulnerability, or a new risky pattern in the code.
 
 **When pip-audit fails:**
@@ -209,9 +209,29 @@ These are also step 1 of [plans/email-with-ses.md](plans/email-with-ses.md), so 
 | support@ forwarding (one line per message, no content) | CloudWatch Logs → `RecipeBook-MailForwarderLogs…` |
 | Received mail and DMARC reports | S3 → the bucket in the `MailBucketName` stack output (`support/`, `dmarc-reports/`) |
 | SES identities, sandbox status, receipt rules | SES console (us-east-2) → Identities; Account dashboard; Email receiving |
+| Weekly metrics email (one line per run: the subject, totals only) | CloudWatch Logs → `RecipeBook-WeeklyReportLogs…` |
 | Spend and credits | AWS Settings → Billing |
 
 Quick live checks: `https://familyfoodiebook.com/` returns 200; `/favicon.ico`, `/manifest.json` and `/sw.js` return 200; the API's `/public/recipes` returns 200; `/me` with no token returns 401.
+
+### Weekly metrics email
+
+Every **Monday at 8:00 a.m. Central** (EventBridge Scheduler, time zone `America/Chicago`, so daylight saving time doesn't move it), the `WeeklyReport` Lambda (`backend/metrics_report/report.py`) emails the owner the last 7 days, compared with the 7 days before:
+
+| Line | Counted from |
+|---|---|
+| **Visitors** (and requests to the API) | Distinct IP addresses in the API access logs, using one Logs Insights query per week. Nearly every page load calls the API, and crawlers that don't run JavaScript don't. A shared network counts once, and a phone that changes networks can count twice, so treat it as an estimate. |
+| **New accounts** (and how many aren't confirmed yet) | Cognito users by creation date, listed **without their attributes**, so no email addresses are read. |
+| **New recipes** (split into public, family and draft), **new families**, **new comments** | `createdAt` in the table, read with a scan of four fields. A draft that's shared later counts as new again on the day it's shared. Deleted items aren't counted. |
+
+Totals (all-time) are shown for accounts, recipes, families and comments. The email comes from `reports@familyfoodiebook.com` (Reply-To is support@) and goes to the address in Parameter Store `/recipe-book/report-to`. The Privacy Policy says the site counts totals from its own logs and never identifies anyone. Keep it that way: the report must only ever send counts.
+
+- **Send one now:** `aws lambda invoke --function-name <WeeklyReportFunction output> --profile recipe-book out.json`. It answers with the subject line.
+- **Change the inbox:** overwrite the parameter (`aws ssm put-parameter --name /recipe-book/report-to --type String --value <address> --overwrite --profile recipe-book`; in Git Bash, prefix it with `MSYS_NO_PATHCONV=1`). While SES is in the sandbox, verify the new address first (§7, step 2).
+- **Change the day or time:** `WeeklyReportSchedule` in `_weekly_report()` (`infra/recipe_stack.py`).
+- **Turn it off:** remove `weeklyReportToParameter` from `cdk.json` → `context.domain`, then deploy.
+- **If no email arrives:** check the spam folder, then `RecipeBook-WeeklyReportLogs…`. The scheduler retries a failed run twice. A run fails without sending if the Logs Insights query fails or takes over a minute.
+- **Cost:** Logs Insights charges per GB scanned, and a week of access logs is far below 1 GB, so each run costs a fraction of a cent. The scan, Lambda and one email a week are within free allowances.
 
 ## 9. Troubleshooting (problems actually met on this project)
 
@@ -242,7 +262,7 @@ Quick live checks: `https://familyfoodiebook.com/` returns 200; `/favicon.ico`, 
 ## 10. Cleanup
 
 - **Remove the app**: `cd infra; npx cdk destroy RecipeBook --profile recipe-book`. The **DynamoDB table, Cognito user pool and mail bucket are kept** (RETAIN). Delete them by hand only if you really want the data, accounts and support mail gone. Destroying also deactivates the receipt rule set, so support@ starts bouncing.
-- **Made by hand for support email** (§7), not removed by `cdk destroy`: the Parameter Store parameter `/recipe-book/support-forward-to`, and the SES identity for the inbox address.
+- **Made by hand for support email** (§7) and the weekly metrics email (§8), not removed by `cdk destroy`: the Parameter Store parameters `/recipe-book/support-forward-to` and `/recipe-book/report-to`, and the SES identity for the inbox address.
 - **Remove the pipeline**: `npx cdk destroy RecipeBookPipeline`.
 - **Keep** the hosted zone, the certificate (and its validation records) and the CDK bootstrap stack (`CDKToolkit`) if you plan to redeploy.
 - **Known leftovers** from an earlier teardown, both empty and safe to delete once you confirm: table `RecipeBook-TableCD117FA1-T61QGMDHM8PS` and user pool `us-east-2_bRqGjSz7A`.

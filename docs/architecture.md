@@ -212,7 +212,7 @@ Plain HTML, CSS and JavaScript, as the owner asked: no framework, no bundler, no
 ```mermaid
 flowchart LR
   P[push to main] --> S[Source<br/>GitHub via CodeConnections]
-  S --> T[Test<br/>pytest, 66 tests]
+  S --> T[Test<br/>pytest, 121 tests]
   T --> Y[Synth<br/>cdk synth + cdk diff]
   Y --> A{Manual approval}
   A -->|approved| D[Deploy<br/>cdk deploy of the exact Synth output]
@@ -248,6 +248,7 @@ Approximate, at today's small scale. Check the AWS pricing pages for exact figur
 | CodePipeline / CodeBuild | Per active pipeline, per build minute | Small; only when you push |
 | ACM certificate | Free | $0 |
 | SES (support@ receiving and forwarding) | $0.10 per 1,000 received plus $0.09 per 1,000 256 KB chunks; $0.10 per 1,000 forwarded | Cents |
+| Weekly metrics email | Logs Insights per GB scanned (a week of access logs is far below 1 GB); one Lambda run, one table scan and one email a week | A fraction of a cent per week |
 | Domain registration | Paid to the outside registrar | Yearly |
 
 The project's Free plan credits ($119.71 remaining, plan expiring 2027-04-20) cover this. See AWS Settings → Billing for the current state.
@@ -280,3 +281,4 @@ A record of the less obvious choices, so future changes start from the reasoning
 | 20 | Drafts saved to the account, as recipes with `visibility = draft`, rather than auto-saved in the browser | A draft started on a phone is there on a laptop, and survives clearing browser data. It reuses the recipe item, routes and author index, so nothing in the infrastructure changed. The price: a draft is saved only when you press the button. | People lose half-typed recipes by closing the tab: add a browser auto-save on top. |
 | 21 | Content rules from one Amazon Bedrock guardrail (classic tier), with public and private levels decided in the API, rather than a word list or two guardrails | The owner's choice. It understands context (all 22 cooking phrases tried, such as "kill the heat", passed; all 7 harmful samples were blocked) and costs fractions of a cent per save. One guardrail means one call per save. Classic tier keeps text in this Region. If the check is down, public text waits and family text is saved. | Ordinary recipes get refused (lower that filter's strength), or the site gets busy enough to hit the guardrail's quota. |
 | 22 | Duplicate submissions stopped by a per-form ID that becomes the recipe ID (uuid5), plus an identical-content check, rather than only disabling the button | Disabling the button can't stop a retry after a dropped connection or a second tab. A deterministic ID makes the database's own `attribute_not_exists` condition the referee, so even simultaneous copies save once. | People want deliberate copies of a recipe (add a "Duplicate" button that changes the title). |
+| 23 | Visitors counted as distinct IPs in the API access logs the site already keeps, in a weekly email of totals only, rather than an analytics service | No cookies, no third-party script, no CSP change, and nothing about anyone leaves AWS. The Privacy Policy says so. The price: it's an estimate (shared networks count once), and only visits that load the app are seen. | You need page-level or referrer numbers: count them from CloudFront logs, still as totals. |

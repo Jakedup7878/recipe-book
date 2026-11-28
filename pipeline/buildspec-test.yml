@@ -22,7 +22,7 @@ phases:
       # Lambda build resolves them. To accept one temporarily, see docs/operations.md section 3.
       - python -m pip_audit -r backend/recipe_api/requirements.txt --progress-spinner off
       # Risky patterns (medium and high severity) in the Python that runs in production.
-      - python -m bandit -r backend/recipe_api backend/mail_forwarder -q --severity-level medium
+      - python -m bandit -r backend/recipe_api backend/mail_forwarder backend/metrics_report -q --severity-level medium
 
 reports:
   recipe-book-tests:

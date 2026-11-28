@@ -239,6 +239,24 @@ Only this folder is packaged into the Lambda function.
 
 ---
 
+## `backend/metrics_report/`: the weekly metrics email
+
+### `backend/metrics_report/report.py`
+**What:** A Lambda that EventBridge Scheduler runs every Monday at 8 a.m. Central. It counts the last 7 days and the 7 before:
+- visitors: distinct IPs, plus API requests, from one Logs Insights query per week on the API access logs;
+- new accounts, and how many aren't confirmed yet: from Cognito, listed without attributes;
+- new recipes (public, family or draft), families and comments: from `createdAt` in a four-field table scan.
+
+It emails the totals, as text and a small HTML table, from `reports@` to the inbox in Parameter Store (`/recipe-book/report-to`).
+
+**Why:**
+- **Only counts leave AWS.** Cognito is asked for no attributes, and the log query returns only totals, so the email can't carry anyone's details. That's what the Privacy Policy promises.
+- **Visitors come from logs the site already keeps** for 30 days, rather than an analytics script. That means no cookies, no third-party code and no change to the CSP.
+- **A scan, not a counter table.** At this size, a weekly scan costs almost nothing and needs no changes to the API. Revisit when the table is large.
+- **The windows end on the hour of the run**, so a late or retried run still covers a full 7 days.
+
+---
+
 ## `backend/`: local development and shared helpers
 
 ### `backend/local_dev.py`
@@ -358,6 +376,16 @@ On the first run it creates three test accounts (alice, bob and carol), sample r
 
 **Why:** The most important property of the worker, that it never stores API data, is about behavior, which a text check can't prove. Removing the worker's address check makes two of these tests fail, which was tried when they were written.
 
+### `backend/tests/test_metrics_report.py`
+**What:** The weekly metrics email, with fake table, Cognito, Logs, SES and Parameter Store clients:
+- the two weeks end on the hour and are 7 days long;
+- items are counted by kind, week and visibility. Shares, memberships, profiles and rate counters are skipped, and a date without an offset is read as UTC;
+- the email has the right numbers, sender and Reply-To;
+- Cognito is asked for no attributes, the scan reads only four fields and follows pages, and the log queries cover the right times;
+- a failed log query sends nothing.
+
+**Why:** The report goes out unattended every week, so its arithmetic and its privacy promise (counts only) are checked without needing AWS.
+
 ### `backend/tests/test_mail_forwarder.py`
 **What:** The support@ forwarder, with fake S3, SES and Parameter Store clients:
 - From becomes support@ with the sender's decoded name, Reply-To is the sender (or their own Reply-To), and the old signature headers are gone while the body is unchanged;
@@ -404,6 +432,7 @@ It tags everything `project=recipe-book`.
 - **HTTP API** with CORS for the site's one host, the Cognito authorizer, every route from `ROUTES`, stage throttling and JSON access logs;
 - **BucketDeployment** that uploads `frontend/` plus a generated `config.json` and clears the CloudFront cache;
 - optional **support mail** (`_support_mail`, with `supportForwardToParameter`): the SES domain identity with DKIM and MAIL FROM, the MX, SPF and DMARC records, a **RETAINed** mail bucket (365-day expiry), the forwarder Lambda, the receipt rules for `support@` and `dmarc-reports@`, and a custom resource that activates them;
+- optional **weekly metrics email** (`_weekly_report`, with `weeklyReportToParameter`, needs support mail): the report Lambda, read-only on the table, `ListUsers` on the user pool, and Logs Insights on the API access logs only; plus a Monday 8 a.m. `America/Chicago` schedule;
 - outputs.
 
 **Why:**
@@ -441,7 +470,7 @@ It tags everything `project=recipe-book`.
 - the `app` command (the local virtual environment's Python, on Windows);
 - `watch` excludes;
 - `context.github` (owner `Jakedup7878`, repo `recipe-book`, branch `main`);
-- `context.domain` (`familyfoodiebook.com`, the us-east-1 certificate ARN, the hosted zone ID, and `supportForwardToParameter`, the Parameter Store name that holds the support@ forwarding address).
+- `context.domain` (`familyfoodiebook.com`, the us-east-1 certificate ARN, the hosted zone ID, `supportForwardToParameter`, the Parameter Store name that holds the support@ forwarding address, and `weeklyReportToParameter`, the one for the weekly metrics email).
 
 **Why:** Deployment settings are configuration, not code. The buildspecs pass `--app "python app.py"` explicitly, because the `app` line points at the Windows virtual-environment path, which doesn't exist on the Linux build machines.
 
@@ -459,7 +488,8 @@ It tags everything `project=recipe-book`.
 - the table has exactly the two indexes the API queries (`gsi1`, `byAuthor`); CloudFormation can only add one index per deploy, so this flags changes that would add two at once;
 - without a domain, the site uses the CloudFront address;
 - with a domain, both names, the certificate, the redirect function, the DNS records and CORS are set up correctly;
-- with support mail, the mail DNS records sit alongside the unchanged site records; support@ is stored then forwarded and dmarc-reports@ only stored; the rule set is activated; the mail bucket is retained with a 365-day expiry; the forwarder can read only its one parameter; and no address other than the domain's own appears in the template. Without the parameter setting, none of it is created.
+- with support mail, the mail DNS records sit alongside the unchanged site records; support@ is stored then forwarded and dmarc-reports@ only stored; the rule set is activated; the mail bucket is retained with a 365-day expiry; the forwarder can read only its one parameter; and no address other than the domain's own appears in the template. Without the parameter setting, none of it is created;
+- with the weekly report, the schedule is Monday 8:00 `America/Chicago`. The report can read the table but not write it, can call only `ListUsers` on Cognito, and can query only the API access logs. Its addresses are the domain's own, and nothing is created without its setting.
 
 Bundling is skipped via CDK context so the tests run fast.
 
@@ -484,7 +514,7 @@ Bundling is skipped via CDK context so the tests run fast.
 - runs `pytest` on `backend/tests` and `infra/tests`, and publishes a JUnit test report you can view in CodeBuild;
 - runs the two security scans:
   - **pip-audit** on `backend/recipe_api/requirements.txt`, the packages that ship in the Lambda;
-  - **bandit**, at medium severity and above, on `backend/recipe_api` and `backend/mail_forwarder`.
+  - **bandit**, at medium severity and above, on `backend/recipe_api`, `backend/mail_forwarder` and `backend/metrics_report`.
 
 **Why:**
 - Node is installed so the frontend syntax checks run instead of being skipped. The JUnit report gives a per-test history in the console.
