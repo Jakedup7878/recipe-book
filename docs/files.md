@@ -11,11 +11,12 @@ For the big picture, read [architecture.md](architecture.md) first.
 These files are uploaded to S3 exactly as they are and served by CloudFront. There's no build step, so what's in the folder is what's in production.
 
 ### `frontend/index.html`
-**What:** The app's page. It has a header (the brand link and an empty `<nav id="nav">`), a notice bar, an empty `<main id="view">` that the app fills in, and a footer nav with the Privacy Policy and Terms of Service links. It links the favicon files, `styles.css` and the two scripts.
+**What:** The app's page. It has a header (the brand link and an empty `<nav id="nav">`), a notice bar, an empty `<main id="view">` that the app fills in, and a footer nav with the Privacy Policy and Terms of Service links. It links the favicon files, `styles.css`, the three cookbook-style files in `styles/`, and the two scripts.
 
 **Why:**
 - **One page with hash routing** means S3 and CloudFront never need rewrite rules, and any `#/…` link can be bookmarked.
-- **`theme.js` loads without `defer`** in `<head>` on purpose: it applies your saved season and dark mode *before the first paint*, so there's no flash of the wrong colors. `app.js` is deferred so it runs after the page is parsed.
+- **`theme.js` loads without `defer`** in `<head>` on purpose: it applies your saved season, dark mode and cookbook style *before the first paint*, so there's no flash of the wrong colors. `app.js` is deferred so it runs after the page is parsed.
+- **All three style files load on every page, right after `styles.css`.** Each applies only when `<html>` carries its `data-style`, so switching style is changing one attribute, with no file to fetch and no flash. `privacy.html` and `terms.html` link them too. `test_frontend.py` checks the order.
 - **The nav is an empty container** because what's in it depends on whether you're signed in, and `app.js` fills it. The footer is the same except for the two **policy links, which are plain HTML**, so they're there before the script runs. The `#footer-links` span (`display: contents` in the CSS) holds the one dynamic link, Appearance, for signed-out visitors.
 - **The three icon links** (`favicon.ico`, `favicon.svg`, `apple-touch-icon.png`) cover old browsers, modern browsers and iPhone home screens. The `.ico` also answers the request every browser makes to `/favicon.ico` on its own. Without it, the private S3 bucket answered 403.
 - **`<meta name="theme-color">`** colors the phone browser's toolbar. `theme.js` updates it to match the season.
@@ -66,13 +67,16 @@ These files are uploaded to S3 exactly as they are and served by CloudFront. The
   - A draft's page shows a Draft badge and no comments. Once it has ingredients and steps, its "Who can see this" panel offers Share to Public and Share to Family, which publish it.
   - Draft cards have a dashed outline (`recipeCard()` adds `draft-recipe`), and say when they were last saved.
 - **Family-only cards are colored** wherever they appear (`recipeCard()` adds `family-recipe`); `recipeSection(..., { family: true })` colors a section's heading to match.
+- **Hooks for the cookbook styles.** `recipeView` wraps the recipe in `article.recipe-sheet` and adds a chapter line ("Family recipe", "Public recipe" or "Draft") and "From the kitchen of *author*". `recipeCard` adds the kitchen line, and a description of 160 characters or fewer gets `data-short` (only those become the binder's handwritten note). `styles.css` hides all of these, so Legacy is unchanged.
+- **The style picker** is Appearance's first section: one `button.style-tile` per style, Legacy last. Each holds a small preview (`.style-swatch[data-swatch="…"]`) drawn by that style's own file. The preview uses `data-swatch`, not `data-style`, because style rules mean "inside a page of this style": a preview carrying `data-style` would also match the page's own style. Being real buttons, the tiles work with Tab, Enter and Space, and `aria-pressed` marks the chosen one. "Reset to defaults" saves `style: "book"`, which counts as a choice.
+- **The one-time "new look" note** (`showStyleNoteIfNeeded()`, run at the end of `loadMe()` and in `signOut()`) sits under the notice bar for members from before the cookbook styles who haven't picked one (`Theme.needsStyleNote(me)`). "Got it" saves the style being shown. `savePreferences()` copies what it saves into `me` straight away, so picking a style hides the note before the save lands.
 - **Invite links** are `#/join/<code>`. Signed-out visitors go to sign-in first and come back afterwards (`returnTo` in `sessionStorage`). The join form also accepts a pasted link.
 - **Copy to clipboard** tries the Clipboard API, then falls back to copying from a hidden text field. Some in-app browsers block the Clipboard API.
 - **The location feature** only ever stores `north` or `south`. It re-checks quietly when the app opens, and the permission prompt appears only when you turn it on.
 - **Sign-up agreement checkboxes**: two required boxes, "I'm 13 or older and agree to the Terms of Service" and "I've read the Privacy Policy". They're separate because the Terms are an agreement and the Privacy Policy is a notice. `required` makes the browser stop the form. The submit handler checks again with the site's own error message, before calling Cognito. `policyLink()` opens each document in a new tab, so the half-filled form isn't lost, and adds "(opens in a new tab)" for screen readers.
 
 ### `frontend/theme.js`
-**What:** The seasonal theme engine, exposed as `window.RecipeTheme`. It reads and saves appearance preferences (in `localStorage`, and in the account when signed in), works out "auto" season from the date and hemisphere, applies `data-season`, `data-mode`, `data-font`, `data-text-size` and `data-decorations` to `<html>`, handles the location-to-hemisphere lookup, and fixes custom accent colors for contrast.
+**What:** The seasonal theme engine, exposed as `window.RecipeTheme`. It reads and saves appearance preferences (in `localStorage`, and in the account when signed in), works out "auto" season from the date and hemisphere, applies `data-season`, `data-style`, `data-mode`, `data-font`, `data-text-size` and `data-decorations` to `<html>`, handles the location-to-hemisphere lookup, and fixes custom accent colors for contrast.
 
 **Why:**
 - **A separate file loaded in `<head>`**, so the theme applies before anything draws (see `index.html`).
@@ -81,6 +85,7 @@ These files are uploaded to S3 exactly as they are and served by CloudFront. The
 - **WCAG contrast math** (`readableAccent`) nudges a custom accent lighter or darker until it reaches 3:1 against the page background, the WCAG minimum for interface elements. People can pick any color without making the site unreadable.
 - **Privacy**: `detectHemisphere()` asks for a *coarse*, cached position and immediately reduces it to `south` or `north`.
 - **Every `localStorage` access is in `try/catch`**, so private browsing or blocked storage never breaks the page.
+- **The cookbook style** (`STYLES`: `legacy`, `book`, `binder`, `recipe-box`) stays `null` until chosen and is shown as the book (`resolvedStyle()`). Keeping "not chosen" separate from "book" is what lets `needsStyleNote(profile)` find members from before `STYLE_RELEASED_AT` (2026-12-01) who haven't picked one. It compares ISO strings, which works because the profile's `createdAt` is always UTC in the same `+00:00` form. `backend/tests/theme.test.js` runs this file against a fake page.
 
 ### `frontend/styles.css`
 **What:** All styling, in sections:
@@ -91,6 +96,7 @@ These files are uploaded to S3 exactly as they are and served by CloudFront. The
 - the recipe, family, auth and appearance pages, including the sign-up agreement checkboxes;
 - the **Privacy Policy and Terms of Service** pages (`.legal`);
 - the **confirm dialog**;
+- the **cookbook-style hooks** (`.recipe-sheet` as `display: contents`, the chapter and kitchen lines hidden), the **style picker** tiles with Legacy's own preview, and the **new-look note**;
 - reduced-motion rules.
 
 **Why:**
@@ -103,6 +109,35 @@ These files are uploaded to S3 exactly as they are and served by CloudFront. The
 - **Mobile rules**: the nav wraps under the brand, the account menu goes full width, and dialog buttons stretch. Everything was checked at 375 px with no sideways scrolling.
 - **`prefers-reduced-motion`** turns off transitions and the dialog's fade-in.
 - **`[hidden] { display: none !important }`** stops button `display` rules from un-hiding hidden elements, which was an early bug.
+- **This file is still the whole Legacy look.** The cookbook styles are layered on top from `styles/`. Headings use `var(--heading-font, var(--serif))`: unset here, so Legacy keeps its serif, and each style sets its own.
+- **Long words wrap** (`overflow-wrap: anywhere` on recipe text, `min-width: 0` on the recipe columns), so one long unbroken word can't widen the page on a phone. This applies in every style, Legacy included; normal recipes look exactly as before.
+- **The new-look note's link and button are 44 px tall**, big enough to tap. The site's other buttons stay 40 px so Legacy is unchanged.
+
+### `frontend/styles/book.css`, `frontend/styles/binder.css`, `frontend/styles/recipe-box.css`
+**What:** One file per cookbook style: **Bound book** (the default), **Family binder** and **Recipe box**. Each has its `@font-face` rules, then six numbered sections:
+1. paper and ink, light and dark;
+2. the page around everything (the header as a cloth cover, a vinyl binder or a gingham lid);
+3. the recipe page (`.recipe-sheet`): ribbon, ornament and drop cap; punch holes, coffee ring, typewriter lists and a handwritten note; or tape, red rules and lines behind the lists;
+4. recipe cards in lists;
+5. narrow screens;
+6. the style's preview tile in Appearance.
+
+**Why it's built this way:**
+- **Every rule that styles the page starts with `html[data-style="…"]`**, so a file does nothing in the other styles, and each file reads on its own. That suits learning from it (the owner's choice); the cost is some repetition between files. (Decision 24 in `architecture.md`.)
+- **Paper colors are plain hex** in `--bg`, `--surface`, `--surface-2`, `--text`, `--muted` and `--border`: `theme.js` reads `--bg` to keep custom accent colors readable. The season still supplies `--accent` and `--family`, which the styles use for ink, rules and the ribbon.
+- **Contrast was measured** in every style, season and mode: text, muted text, accent and family colors at least 4.5:1. The binder's paper was lightened (`#f8f0de` → `#fbf5e6`) to get there in fall.
+- **Decorations** (textures, stains, tape, tilts, ribbon, punch holes, page edges) are under `[data-decorations="on"]`, so "Seasonal decorations → off" removes them and keeps the fonts and colors. "Modern sans" headings still win.
+- **Handwriting and typewriter faces are only for short text:** titles, notes, names and ingredients. Steps and comments stay in a readable face.
+- **The ❦ ornament is written `"❦\FE0E"`**, which asks for its plain text form. EB Garamond doesn't have it, and some systems would otherwise borrow a colored emoji.
+- **The previews** (`.style-swatch[data-swatch="…"]`) use fixed colors, so each looks like its own style whatever the page's style is.
+
+### `frontend/fonts/`
+**What:** The eight self-hosted fonts the styles use (`.woff2`, Latin subset, 360,120 bytes in all), each family's license beside them: EB Garamond (regular and italic), IM Fell English (regular and italic), Special Elite, Caveat, and Kalam (400 and 700). All SIL Open Font License except Special Elite (Apache 2.0).
+
+**Why:**
+- **Self-hosted** because the Content Security Policy allows fonts only from the site itself, and so no visitor's browser contacts a font service.
+- **Downloaded only when used:** a browser fetches a font only when text on the page uses it. A member on the book downloads about 70 KB, the recipe box about 119 KB, the binder about 246 KB, and Legacy nothing. Appearance's previews fetch all three styles' fonts, once.
+- `test_frontend.py` checks that these are exactly the approved files, at their exact sizes, with their licenses.
 
 ### `frontend/favicon.svg`, `frontend/favicon.ico`, `frontend/apple-touch-icon.png`, `frontend/icon-*.png`
 **What:** The site icon, an open cream recipe book with an autumn leaf on the header's rust gradient, in several formats.
@@ -132,7 +167,8 @@ These files are uploaded to S3 exactly as they are and served by CloudFront. The
 - **Network first:** it always asks the server, refreshes its copy, and uses the copy only when the network fails. A deploy therefore shows up on the next load, as it did before the app was installable. The alternative, serving the copy first, loads faster but always runs one version behind.
 - **Any page load falls back to the saved `index.html` offline.** The app routes by `#hash`, so one page covers every screen.
 - **`CACHE` is versioned** (`foodie-shell-v1`). Activating a worker with a new name deletes the old copies. Change it if you remove files from `SHELL`; file *contents* refresh by themselves.
-- **Every file in `frontend/` must be in `SHELL`** (except `sw.js` itself), or the installed app would be missing it offline. `test_frontend.py` enforces this.
+- **Every file in `frontend/` must be in `SHELL`** (except `sw.js` itself), or the installed app would be missing it offline. `test_frontend.py` enforces this. The fonts are the exception, below.
+- **Fonts are saved the first time they're used, not up front** (`FONT_CACHE`, `foodie-fonts-v1`). Putting them in `SHELL` would make every visitor download all eight. They're served **cache first**, because a font file never changes. A new `CACHE` version keeps the saved fonts. Offline, a font that was never saved fails like any network failure, and the page uses the next font in the list.
 
 ### `frontend/privacy.html`, `frontend/terms.html`
 **What:** The Privacy Policy and Terms of Service, served at `/privacy.html` and `/terms.html`. Each starts with a plain-language "short version", then a contents list and numbered sections, and the footer links both. Contact: `support@familyfoodiebook.com`. Minimum age: 13, with a parent's permission under 18. There's no governing-law clause yet, by the owner's choice.
@@ -275,6 +311,7 @@ On the first run it creates three test accounts (alice, bob and carol), sample r
 - **A JSON snapshot after each write** keeps accounts and recipes between restarts without needing a real database. Rate-limit counters aren't saved.
 - **Confirmation and reset codes are printed in the terminal** instead of being emailed.
 - **The `X-Dev-User` header** lets `/docs` and `curl` act as any user without signing in. It's local only.
+- **Every GET answer carries `Cache-Control: no-cache`**, so the browser re-checks the site's files on each load. Without it, Chrome kept running an old `theme.js` across reloads while the cookbook styles were being built. Production (CloudFront) is unaffected.
 
 ### `backend/local_cognito.py`
 **What:** `LocalUserPool`, a stand-in for the Cognito user-pool API saved in SQLite. It covers sign up and confirm (with codes), resending the code, sign in (password and refresh token), forgot and reset password, and revoking tokens. Passwords are stored as **PBKDF2-SHA256 hashes, 200,000 rounds, with a random salt per account**. After 5 failed sign-ins, the account is locked for 5 minutes. Tokens are HS256-signed with a local secret.
@@ -301,7 +338,7 @@ On the first run it creates three test accounts (alice, bob and carol), sample r
 
 ### `backend/tests/test_handler.py`
 **What:** API behavior tests. Each one sends a real API Gateway (payload 2.0) event through the Lambda handler against a moto table. They cover:
-- profiles and preferences, including hemisphere-only location;
+- profiles and preferences, including hemisphere-only location, and the cookbook style (the four names `theme.js` offers, nothing else, and empty until chosen);
 - current names everywhere; sign-up names;
 - missing claims → 401;
 - public recipes and comments;
@@ -363,6 +400,15 @@ On the first run it creates three test accounts (alice, bob and carol), sample r
 - `sw.js`'s `SHELL` lists every file in `frontend/`, and only those (plus `./` and `config.json`).
 - `service_worker.test.js` passes (`node --test`).
 - `app.js`, `theme.js` and `sw.js` must parse (`node --check`).
+- Cookbook styles:
+  - the hooks exist and `styles.css` hides them;
+  - every page links the three style files after `styles.css`;
+  - the fonts are exactly the approved 8 files, at their sizes, with their licenses;
+  - long words in recipes wrap;
+  - only short descriptions are marked for the handwritten note;
+  - Appearance offers every style, and Reset picks the book;
+  - the new-look note has the agreed wording, and "Got it" saves the style;
+  - `theme.test.js` passes (`node --test`).
 
 **Why:** The frontend has no build step, so nothing else would catch a typo in an API path or a JavaScript syntax error before deploy. A missing file shows up on the live site as a 403, not a 404, which is confusing to diagnose. Inline code works on the local server, which sends no CSP, but is blocked live, so it's checked here.
 
@@ -372,9 +418,19 @@ On the first run it creates three test accounts (alice, bob and carol), sample r
 - online, the app's files come from the network and the saved copy is refreshed, with one copy per file whatever the query string;
 - offline, the saved copies are used, and any page load falls back to the app;
 - offline with nothing saved, a request fails as it would without the worker;
-- a new `CACHE` name deletes the old copies.
+- a new `CACHE` name deletes the old copies, but keeps the saved fonts;
+- fonts are saved the first time they're used and come from the copy after that.
 
 **Why:** The most important property of the worker, that it never stores API data, is about behavior, which a text check can't prove. Removing the worker's address check makes two of these tests fail, which was tried when they were written.
+
+### `backend/tests/theme.test.js`
+**What:** Runs `frontend/theme.js` in Node against a fake page (a pretend `document`, `localStorage` and `matchMedia`), with `node:test`. `test_frontend.py` runs it. It checks that:
+- a style that was never chosen is kept empty and shown as the book;
+- an unknown style is ignored;
+- each of the four styles is applied to `<html data-style>`;
+- the new-look note is only for members from before the release who haven't chosen a style.
+
+**Why:** These are behaviors, which reading the file's text can't prove. Running the real file in Node needs no browser and no extra packages.
 
 ### `backend/tests/test_metrics_report.py`
 **What:** The weekly metrics email, with fake table, Cognito, Logs, SES and Parameter Store clients:
@@ -399,7 +455,8 @@ On the first run it creates three test accounts (alice, bob and carol), sample r
 - sign-up with emailed codes, then using the API;
 - accounts and recipes surviving a restart;
 - password reset and lockout;
-- passwords stored hashed, and refresh tokens being revocable.
+- passwords stored hashed, and refresh tokens being revocable;
+- site files sent with `Cache-Control: no-cache`.
 
 **Why:** Local dev is how every change is tried before deploy, so it needs to behave like the real thing and keep its data.
 

@@ -2,6 +2,84 @@
 
 Notable changes to Recipe Book. Newest first.
 
+## 2026-11-30: Cookbook styles
+
+### Why
+
+- **The owner wanted the site to feel like a cookbook that's been in the family for generations.** Rather than pick one look, members choose for themselves, and the original look stays available as **Legacy**.
+
+### What changed for members
+
+- **A "Cookbook style" choice at the top of Appearance**, with a small preview of each:
+  - **Bound book** (the new default): a printed family cookbook in EB Garamond, with a small-caps chapter line, a ❦ ornament, a drop cap, a ribbon bookmark and stacked page edges.
+  - **Family binder**: aged, hole-punched pages with a faint coffee ring, old-press headings (IM Fell English), typewritten ingredients and steps (Special Elite), and a short description as a handwritten note (Caveat).
+  - **Recipe box**: ruled index cards with a red top rule and margin line, a strip of tape, a handwritten title and ingredients (Kalam), and "From the kitchen of *name*" (Caveat).
+  - **Legacy**: the site exactly as it was.
+- **Every style works with every season**, light and dark, both text sizes, custom accent colors and "Modern sans" headings. "Seasonal decorations → off" removes the textures, stains, tape, tilts, ribbon, punch holes and page edges, but keeps each style's fonts and colors.
+- **The style is saved to the account** like the other appearance settings (on the device when signed out). "Reset to defaults" picks the Bound book.
+- **A one-time note for members who joined before December 1, 2026** and haven't picked a style: "New look! Family Foodie Book now looks like a family cookbook. You can choose another style, or the old look (Legacy), in Appearance." It has **Open Appearance** and **Got it**. "Got it" saves the style being shown, and picking any style counts too. Either way, it never comes back, on any device.
+- **Long words in a recipe now wrap** instead of widening the page on a phone, in every style, Legacy included.
+- **Privacy Policy** (effective November 30, 2026): the appearance settings it lists now include the cookbook style.
+
+### How it works
+
+- **`styles.css` is still the whole Legacy look.** Each heirloom style is one file in `frontend/styles/` (`book.css`, `binder.css`, `recipe-box.css`). All three are linked on every page, and each rule applies only under `html[data-style="…"]`. `theme.js` sets `data-style` in `<head>` before the page draws, so there's no flash of another style (decision 24 in `architecture.md`).
+- **A few hooks in `app.js`** (the recipe's `.recipe-sheet` wrapper, a chapter line, "From the kitchen of …", `data-short` on descriptions of 160 characters or fewer) are hidden in `styles.css`, so Legacy is unchanged. Each style shows what it needs.
+- **Fonts are self-hosted:** 8 `.woff2` files, 360 KB in all, each family's license beside them, because the Content Security Policy allows nothing from other sites. A browser downloads a font only when text uses it:
+  - about 70 KB for the book;
+  - 119 KB for the recipe box;
+  - 246 KB for the binder;
+  - none for Legacy.
+- **The installed app has the fonts offline:** the service worker saves each font the first time it's used (`foodie-fonts-v1`, cache first, since fonts never change).
+- **API:** `Preferences.style` accepts `legacy`, `book`, `binder` or `recipe-box`. It stays empty until chosen (shown as the book), which is how the note knows who hasn't picked one.
+- **The local dev server** now sends `Cache-Control: no-cache`, so the browser re-checks the site's files on every load. Production is unchanged.
+- **Docs:**
+  - `files.md`: the style files, the fonts and `theme.test.js`;
+  - `architecture.md`: §6 and decision 24;
+  - `operations.md`: "Adding a cookbook style or a font".
+- **The design and the build plan** are in `docs/superpowers/`.
+
+### Tests
+
+- **10 new pytest tests and 6 new Node tests.** Full suite: 133 passed; bandit is clean.
+  - `test_frontend.py`:
+    - the hooks exist and Legacy hides them;
+    - every page links the three style files after `styles.css`;
+    - the fonts are exactly the approved 8 files, at their sizes, with their licenses;
+    - long words wrap;
+    - only short descriptions become the binder's handwritten note;
+    - Appearance offers every style, and Reset picks the book;
+    - the note has the agreed wording, and "Got it" saves the style.
+  - `theme.test.js` (new; Node runs `theme.js` against a fake page):
+    - a style that was never chosen shows the book;
+    - an unknown style is ignored;
+    - each style is applied;
+    - the note is only for members from before the release who haven't chosen a style.
+  - `service_worker.test.js`: fonts are saved on first use and served from the copy; a new version keeps the saved fonts.
+  - `test_handler.py`: the style is saved with the other preferences, unknown names are refused, and it stays empty until chosen.
+  - `test_local_dev.py`: the site's files are re-checked on every load.
+- **Flaky, not changed here:** `test_rate_limit_returns_429` failed once and passed when re-run. The limiter counts in fixed 60-second windows on the clock, so 11 comments that happen to straddle a minute boundary split across two windows.
+
+### Browser checks (local, Chrome)
+
+- **Legacy is unchanged.** A layout fingerprint (every visible box's position, size, font and colors) matched before and after on 18 page and mode combinations, in fall light and winter dark:
+  - signed out: Home, a recipe and sign-in;
+  - signed in: Home, My recipes, New recipe and three recipes.
+
+  Appearance changed on purpose: it gained the style picker.
+- **Contrast** is at least 4.5:1 for text, muted text, accent and family colors in every style, season and mode. Custom accents are still adjusted to 3:1.
+- **At 375 px**, with normal and Large text and a long test recipe, there's no sideways scrolling in any style.
+- **The picker:**
+  - Tab, Enter and Space work, and `aria-pressed` follows the choice;
+  - switching through every style and back leaves Legacy identical;
+  - "Reset to defaults" picks the book.
+- **The note:**
+  - an account from October with no style sees it;
+  - "Got it" hides it, and it stays gone after a reload and a fresh sign-in;
+  - picking a style hides it at once;
+  - it's readable in all four styles at 375 px, with 44 px buttons.
+- **Offline**, with the fonts never saved, the styles fall back to system fonts and nothing breaks.
+
 ## 2026-11-28: Weekly metrics email
 
 ### What changed

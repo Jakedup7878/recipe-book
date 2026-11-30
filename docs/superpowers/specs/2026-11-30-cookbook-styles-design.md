@@ -1,6 +1,6 @@
 # Design: cookbook styles ("heirloom" looks)
 
-Status: **for the owner's approval**, 2026-11-30.
+Status: **approved by the owner**, 2026-11-30; built on branch `cookbook-styles`.
 
 ## 1. Intent
 

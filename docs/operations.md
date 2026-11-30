@@ -93,6 +93,23 @@ The site is installable (Android, iPhone, desktop Chrome and Edge), and `fronten
   Service workers need HTTPS, except on `localhost`, which is why the local server works.
 - **Install it on a phone:** Android Chrome → menu → *Install app* (or the footer's *Install the app*). iPhone Safari → Share → *Add to Home Screen*.
 
+### Adding a cookbook style or a font
+
+The styles live in `frontend/styles/`, one file each (see `docs/files.md`). To add one, say `notebook`:
+1. **Name it everywhere it's checked.** Add `"notebook"` to `STYLES` in `frontend/theme.js` and to `Preferences.style` in `backend/recipe_api/main.py`. `test_cookbook_style_is_saved_with_the_other_preferences` fails until both lists match.
+2. **Write `frontend/styles/notebook.css`**, starting from a copy of the closest style. Every rule that styles the page starts with `html[data-style="notebook"]`. Set the paper colors as plain hex (`--bg`, `--surface`, `--surface-2`, `--text`, `--muted`, `--border`), and put decorations under `[data-decorations="on"]`.
+3. **Link it** in `index.html`, `privacy.html` and `terms.html` after the other style files, and add it to `SHELL` in `sw.js`. `test_frontend.py` fails until you do.
+4. **Give it a tile:** a name and a one-line description in `STYLE_NAMES` (`appearanceView` in `app.js`), and a `.style-swatch[data-swatch="notebook"]` preview at the end of its file.
+5. **Check it in the browser:** every season, light and dark, Large text and 375 px wide (no sideways scrolling), decorations off, and "Modern sans" headings. Measure contrast: text and muted text at least 4.5:1 on `--bg` and `--surface`, and the season's `--accent` and `--family` at least 4.5:1 on `--surface`.
+6. **Check Legacy is unchanged**: compare Home, a recipe, a form and Appearance in Legacy before and after, in fall light and winter dark. When the styles were built this was done with a layout fingerprint, a hash of every visible box's position, size, font and colors, measured right after a fresh reload with transitions turned off (a background tab can catch colors mid-fade).
+
+To add a **font**:
+- Use a `.woff2` file (Latin subset) from a source whose license allows self-hosting, and put it in `frontend/fonts/` with the license file beside it.
+- Declare it with `@font-face` (and `font-display: swap`) in the style file that uses it. Browsers then download it only when text uses it.
+- Don't add it to `SHELL`: `sw.js` saves fonts the first time they're used.
+- Add the file, its size and its license to `test_fonts_are_the_approved_files_with_their_licenses`.
+- Mention it in the Privacy Policy only if it's loaded from another site. It shouldn't be: the CSP blocks that.
+
 ### Content rules (the guardrail)
 
 Recipes, comments and display names are checked by the `RecipeBook-content` Bedrock guardrail before they're saved (see [architecture.md §4](architecture.md#4-security-model)).
