@@ -148,6 +148,13 @@ def test_style_hooks_exist_and_legacy_hides_them():
     assert "font-family: var(--heading-font, var(--serif));" in css
 
 
+def test_only_short_descriptions_are_marked_for_a_handwritten_note():
+    # Handwriting is for short notes: the binder turns only these descriptions into one.
+    source = read("app.js")
+    recipe = source[source.index("async function recipeView("):source.index("async function recipeFormView(")]
+    assert '"data-short": recipe.description.length <= 160 ? "" : null' in recipe
+
+
 def test_long_words_in_recipes_wrap_instead_of_widening_the_page():
     # A 72-letter word in an ingredient once made the recipe page 620px wide on a 375px phone.
     css = read("styles.css")

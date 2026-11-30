@@ -752,7 +752,9 @@ async function recipeView(id) {
             },
           })) : null),
       sharing,
-      recipe.description ? h("p", { class: "description", text: recipe.description }) : null,
+      // data-short: short enough to show as a handwritten note (the binder style).
+      recipe.description ? h("p", { class: "description", text: recipe.description,
+                                    "data-short": recipe.description.length <= 160 ? "" : null }) : null,
       h("div", { class: "recipe-layout" },
         h("section", { class: "card" },
           h("h2", { text: "Ingredients" }),

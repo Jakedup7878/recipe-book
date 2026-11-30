@@ -39,3 +39,200 @@
   font-display: swap;
   src: url("../fonts/caveat.woff2") format("woff2");
 }
+
+/* ---- 1. Paper and ink ----
+   Plain hex values: theme.js reads --bg to keep custom accent colors readable.
+   The season still supplies --accent (headings and rules) and --family. */
+html[data-style="binder"] {
+  --press-font: "IM Fell English", "Iowan Old Style", Georgia, serif;
+  --typewriter: "Special Elite", "Courier New", Courier, monospace;
+  --hand: "Caveat", "Segoe Print", "Bradley Hand", cursive;
+  --pen: #2f4f8f;                 /* blue ballpoint, for handwritten notes */
+  --heading-font: var(--press-font);
+  --bg: #ebdfc7;
+  --surface: #fbf5e6;
+  --surface-2: #efe2c6;
+  --text: #36281b;
+  --muted: #6a5540;
+  --border: #d6c19c;
+  --radius: 4px;
+}
+
+/* Dark: the same binder at night. Stains and edges turn lighter instead of darker. */
+html[data-style="binder"][data-mode="dark"] {
+  --pen: #a9c1f0;
+  --bg: #1a1610;
+  --surface: #29221a;
+  --surface-2: #332a20;
+  --text: #efe1c8;
+  --muted: #c3ad8b;
+  --border: #4e402d;
+}
+
+/* ---- 2. The page around everything ---- */
+/* The header is the binder's vinyl cover. */
+html[data-style="binder"][data-decorations="on"] .topbar {
+  background:
+    repeating-linear-gradient(0deg, rgb(255 255 255 / 0.04) 0 1px, transparent 1px 3px),
+    linear-gradient(120deg, var(--header-from), var(--header-to));
+  box-shadow: inset 0 -2px 0 rgb(0 0 0 / 0.2);
+}
+html[data-style="binder"] .brand { letter-spacing: 0.01em; font-weight: 400; font-size: 1.55rem; }
+html[data-style="binder"] :is(h1, h2, h3) { font-weight: 400; }
+
+/* ---- 3. The recipe page: a hole-punched binder sheet ---- */
+html[data-style="binder"] .recipe-sheet {
+  display: block;
+  position: relative;
+  margin: 0 0 24px;
+  padding: 30px 34px 30px 72px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  box-shadow: 0 2px 6px rgb(60 35 15 / 0.2);
+}
+/* Aged edges and one faint coffee ring, drawn with gradients over the paper. */
+html[data-style="binder"][data-decorations="on"] .recipe-sheet {
+  background:
+    radial-gradient(circle at 86% 82%, transparent 44px, rgb(140 90 40 / 0.16) 45px, rgb(140 90 40 / 0.09) 51px, transparent 54px),
+    radial-gradient(ellipse at 0% 0%, rgb(160 110 50 / 0.16), transparent 38%),
+    radial-gradient(ellipse at 100% 100%, rgb(160 110 50 / 0.2), transparent 42%),
+    var(--surface);
+}
+html[data-style="binder"][data-decorations="on"][data-mode="dark"] .recipe-sheet {
+  background:
+    radial-gradient(circle at 86% 82%, transparent 44px, rgb(235 205 160 / 0.1) 45px, rgb(235 205 160 / 0.05) 51px, transparent 54px),
+    radial-gradient(ellipse at 0% 0%, rgb(235 205 160 / 0.07), transparent 38%),
+    radial-gradient(ellipse at 100% 100%, rgb(235 205 160 / 0.09), transparent 42%),
+    var(--surface);
+}
+/* Three punch holes down the left edge, showing the page color behind the sheet. */
+html[data-style="binder"][data-decorations="on"] .recipe-sheet::before {
+  content: "";
+  position: absolute;
+  left: 22px;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  background:
+    radial-gradient(circle, var(--bg) 0 7px, rgb(0 0 0 / 0.28) 7.5px, transparent 9px) 50% 12% / 18px 18px no-repeat,
+    radial-gradient(circle, var(--bg) 0 7px, rgb(0 0 0 / 0.28) 7.5px, transparent 9px) 50% 50% / 18px 18px no-repeat,
+    radial-gradient(circle, var(--bg) 0 7px, rgb(0 0 0 / 0.28) 7.5px, transparent 9px) 50% 88% / 18px 18px no-repeat;
+}
+
+html[data-style="binder"] .recipe-sheet .recipe-title {
+  font-size: 2.35rem;
+  line-height: 1.1;
+  color: var(--accent);
+}
+html[data-style="binder"] .recipe-sheet .page-head .muted { font-family: var(--press-font); font-style: italic; font-size: 1.05rem; }
+
+/* A short description is a handwritten note in the margin; a long one stays readable. */
+html[data-style="binder"] .recipe-sheet .description {
+  font-family: var(--press-font);
+  font-size: 1.15rem;
+  margin: 0 0 20px;
+}
+html[data-style="binder"] .recipe-sheet .description[data-short] {
+  font-family: var(--hand);
+  font-size: 1.65rem;
+  line-height: 1.15;
+  color: var(--pen);
+  max-width: 360px;
+  margin: 0 0 22px auto;
+  text-align: center;
+}
+html[data-style="binder"][data-decorations="on"] .recipe-sheet .description[data-short] { transform: rotate(-2.5deg); }
+
+/* Ingredients and steps: typed on the sheet, under old-press labels. */
+html[data-style="binder"] .recipe-sheet .recipe-layout { margin: 0; gap: 30px; }
+html[data-style="binder"] .recipe-sheet .recipe-layout .card {
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+html[data-style="binder"] .recipe-sheet .recipe-layout h2 {
+  font-variant: small-caps;
+  letter-spacing: 0.08em;
+  font-size: 1.3rem;
+  color: var(--accent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  padding-bottom: 2px;
+}
+html[data-style="binder"] .recipe-sheet :is(.ingredients, .steps) { font-family: var(--typewriter); font-size: 1rem; line-height: 1.7; }
+html[data-style="binder"] .recipe-sheet .ingredients li { border-bottom: none; padding: 2px 0 2px 18px; position: relative; }
+html[data-style="binder"] .recipe-sheet .ingredients li::before { content: "–"; position: absolute; left: 0; }
+html[data-style="binder"] .recipe-sheet .steps li { padding: 0 0 10px 30px; }
+html[data-style="binder"] .recipe-sheet .steps li::before {
+  content: counter(step) ".";
+  width: auto;
+  height: auto;
+  top: 0;
+  background: none;
+  color: var(--accent);
+  font-family: var(--press-font);
+  font-size: 1.15rem;
+  font-weight: 400;
+}
+
+/* The author's "Who can see this" panel: a slip clipped to the sheet. */
+html[data-style="binder"] .recipe-sheet .sharing-card { box-shadow: none; border-style: dashed; }
+
+/* ---- 4. Recipe cards in lists: punched sheets ---- */
+html[data-style="binder"] .recipe-card { border-radius: 2px; }
+html[data-style="binder"][data-decorations="on"] .recipe-card { padding-left: 38px; }
+html[data-style="binder"][data-decorations="on"] .recipe-card::before {
+  content: "";
+  position: absolute;
+  left: 12px;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  background:
+    radial-gradient(circle, var(--bg) 0 4.5px, rgb(0 0 0 / 0.25) 5px, transparent 6px) 50% 22% / 12px 12px no-repeat,
+    radial-gradient(circle, var(--bg) 0 4.5px, rgb(0 0 0 / 0.25) 5px, transparent 6px) 50% 78% / 12px 12px no-repeat;
+}
+html[data-style="binder"] .recipe-card .card-title { font-weight: 400; font-size: 1.35rem; color: var(--accent); }
+html[data-style="binder"] .recipe-card .card-desc { font-family: var(--press-font); font-style: italic; font-size: 1.02rem; }
+
+/* ---- 5. Narrow screens ---- */
+@media (max-width: 600px) {
+  html[data-style="binder"] .recipe-sheet { padding: 24px 18px 22px 46px; }
+  html[data-style="binder"][data-decorations="on"] .recipe-sheet::before { left: 12px; }
+  html[data-style="binder"] .recipe-sheet .recipe-title { font-size: 1.9rem; }
+  html[data-style="binder"] .recipe-sheet .description[data-short] { max-width: none; margin-left: 0; }
+}
+
+/* ---- 6. Preview in Appearance (independent of the page's own style) ---- */
+.style-swatch[data-swatch="binder"] {
+  position: relative;
+  padding-left: 30px;
+  background:
+    radial-gradient(circle at 84% 80%, transparent 16px, rgb(140 90 40 / 0.18) 17px, transparent 20px),
+    radial-gradient(ellipse at 100% 100%, rgb(160 110 50 / 0.2), transparent 45%),
+    #fbf5e6;
+  color: #36281b;
+  border: 1px solid #d6c19c;
+  border-radius: 2px;
+}
+.style-swatch[data-swatch="binder"]::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  background:
+    radial-gradient(circle, #ebdfc7 0 3.5px, rgb(0 0 0 / 0.3) 4px, transparent 5px) 50% 25% / 10px 10px no-repeat,
+    radial-gradient(circle, #ebdfc7 0 3.5px, rgb(0 0 0 / 0.3) 4px, transparent 5px) 50% 75% / 10px 10px no-repeat;
+}
+.style-swatch[data-swatch="binder"] .swatch-title { font-family: "IM Fell English", Georgia, serif; font-size: 1.15rem; color: var(--accent); }
+.style-swatch[data-swatch="binder"] .swatch-line { background: transparent; border-bottom: 2px dotted #8f7a5f; border-radius: 0; height: 6px; }
+html[data-mode="dark"] .style-swatch[data-swatch="binder"] { background: #29221a; color: #efe1c8; border-color: #4e402d; }
+html[data-mode="dark"] .style-swatch[data-swatch="binder"]::before {
+  background:
+    radial-gradient(circle, #1a1610 0 3.5px, rgb(0 0 0 / 0.5) 4px, transparent 5px) 50% 25% / 10px 10px no-repeat,
+    radial-gradient(circle, #1a1610 0 3.5px, rgb(0 0 0 / 0.5) 4px, transparent 5px) 50% 75% / 10px 10px no-repeat;
+}
+html[data-mode="dark"] .style-swatch[data-swatch="binder"] .swatch-line { border-bottom-color: #8f7a5f; }
