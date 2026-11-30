@@ -462,6 +462,7 @@ function recipeCard(recipe, { badge = true, familyNames = {}, showPublic = false
       label ? [" ", h("span", { class: kind ? `badge ${kind}-badge` : "badge", text: label })] : null),
     h("div", { class: "muted", text: kind === "draft" ? `Last saved ${formatDate(recipe.updatedAt)}`
                                                       : `by ${recipe.authorName} · ${formatDate(recipe.createdAt)}` }),
+    h("div", { class: "card-kitchen", text: `From the kitchen of ${recipe.authorName}` }),  // cookbook styles only
     recipe.description ? h("p", { class: "card-desc", text: recipe.description }) : null,
     h("div", { class: "muted", text: `${recipe.ingredients.length} ingredients · ${recipe.steps.length} steps` }),
   );
@@ -719,45 +720,50 @@ async function recipeView(id) {
       " or ", h("a", { href: "#/signup", text: "create an account" }), " to comment.");
 
   render(
-    h("div", { class: "page-head" },
-      h("div", {},
-        h("h1", { class: "recipe-title" }, recipe.title,
-          isDraft ? [" ", h("span", { class: "badge draft-badge", text: "Draft" })]
-            : isFamily
-              ? [" ", h("span", { class: "badge family-badge",
-                                  text: sharedWith ? `Family only · ${capitalize(sharedWith)}` : "Family only" })]
-              : null),
-        h("div", { class: "muted", text: isDraft ? `Last saved ${formatDate(recipe.updatedAt)}`
-                                                 : `by ${recipe.authorName} · ${formatDate(recipe.createdAt)}` })),
-      isAuthor ? h("div", { class: "row" },
-        h("a", { class: "button", href: `#/edit/${id}`, text: isDraft ? "Keep writing" : "Edit" }),
-        h("button", {
-          class: "danger",
-          text: "Delete",
-          onclick: async () => {
-            if (!await confirmDialog({
-              title: `Delete "${recipe.title}"?`,
-              message: isDraft ? "This draft is deleted. This can't be undone."
-                               : "The recipe and all its comments are deleted. This can't be undone.",
-              confirmLabel: isDraft ? "Delete draft" : "Delete recipe", tone: "danger",
-            })) return;
-            await api(`/recipes/${id}`, { method: "DELETE" });
-            location.hash = isDraft ? "#/mine" : "#/";
-          },
-        })) : null),
-    sharing,
-    recipe.description ? h("p", { class: "description", text: recipe.description }) : null,
-    h("div", { class: "recipe-layout" },
-      h("section", { class: "card" },
-        h("h2", { text: "Ingredients" }),
-        recipe.ingredients.length
-          ? h("ul", { class: "ingredients" }, recipe.ingredients.map((item) => h("li", { text: item })))
-          : h("p", { class: "muted", text: "None yet." })),
-      h("section", { class: "card" },
-        h("h2", { text: "Steps" }),
-        recipe.steps.length
-          ? h("ol", { class: "steps" }, recipe.steps.map((step) => h("li", { text: step })))
-          : h("p", { class: "muted", text: "None yet." }))),
+    // The recipe itself, as a "page" the cookbook styles can dress up. Legacy gives it no
+    // box of its own (display: contents), and hides the chapter and kitchen lines.
+    h("article", { class: "recipe-sheet" },
+      h("div", { class: "page-head" },
+        h("div", {},
+          h("div", { class: "recipe-chapter", text: isDraft ? "Draft" : isFamily ? "Family recipe" : "Public recipe" }),
+          h("h1", { class: "recipe-title" }, recipe.title,
+            isDraft ? [" ", h("span", { class: "badge draft-badge", text: "Draft" })]
+              : isFamily
+                ? [" ", h("span", { class: "badge family-badge",
+                                    text: sharedWith ? `Family only · ${capitalize(sharedWith)}` : "Family only" })]
+                : null),
+          h("div", { class: "muted", text: isDraft ? `Last saved ${formatDate(recipe.updatedAt)}`
+                                                   : `by ${recipe.authorName} · ${formatDate(recipe.createdAt)}` }),
+          h("div", { class: "recipe-kitchen", text: `From the kitchen of ${recipe.authorName}` })),
+        isAuthor ? h("div", { class: "row" },
+          h("a", { class: "button", href: `#/edit/${id}`, text: isDraft ? "Keep writing" : "Edit" }),
+          h("button", {
+            class: "danger",
+            text: "Delete",
+            onclick: async () => {
+              if (!await confirmDialog({
+                title: `Delete "${recipe.title}"?`,
+                message: isDraft ? "This draft is deleted. This can't be undone."
+                                 : "The recipe and all its comments are deleted. This can't be undone.",
+                confirmLabel: isDraft ? "Delete draft" : "Delete recipe", tone: "danger",
+              })) return;
+              await api(`/recipes/${id}`, { method: "DELETE" });
+              location.hash = isDraft ? "#/mine" : "#/";
+            },
+          })) : null),
+      sharing,
+      recipe.description ? h("p", { class: "description", text: recipe.description }) : null,
+      h("div", { class: "recipe-layout" },
+        h("section", { class: "card" },
+          h("h2", { text: "Ingredients" }),
+          recipe.ingredients.length
+            ? h("ul", { class: "ingredients" }, recipe.ingredients.map((item) => h("li", { text: item })))
+            : h("p", { class: "muted", text: "None yet." })),
+        h("section", { class: "card" },
+          h("h2", { text: "Steps" }),
+          recipe.steps.length
+            ? h("ol", { class: "steps" }, recipe.steps.map((step) => h("li", { text: step })))
+            : h("p", { class: "muted", text: "None yet." })))),
     // Nobody else can see a draft, so there's nothing to comment on yet.
     isDraft ? null : h("section", { class: "card" },
       h("h2", { text: `Comments (${comments.length})` }),

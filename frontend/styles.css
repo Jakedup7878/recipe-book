@@ -187,10 +187,16 @@ html[data-decorations="on"] body {
   background-attachment: fixed;
 }
 
+/* --heading-font is unset in Legacy; each cookbook style (styles/*.css) sets its own. */
 h1, h2, h3, .brand, .card-title, .recipe-title {
-  font-family: var(--serif);
+  font-family: var(--heading-font, var(--serif));
   letter-spacing: 0.005em;
 }
+
+/* Cookbook style hooks: elements only the cookbook styles show. Legacy gives the recipe
+   "page" no box of its own and hides the extra lines, so it looks exactly as before. */
+.recipe-sheet { display: contents; }
+.recipe-chapter, .recipe-kitchen, .card-kitchen { display: none; }
 
 html[data-font="sans"] :is(h1, h2, h3, .brand, .card-title, .recipe-title) { font-family: var(--sans); }
 

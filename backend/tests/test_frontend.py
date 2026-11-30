@@ -135,6 +135,19 @@ def test_saves_cant_be_pressed_twice_and_new_recipes_carry_a_submission_id():
     assert "whileSaving([createButton]" in families
 
 
+def test_style_hooks_exist_and_legacy_hides_them():
+    # The cookbook styles need a few elements Legacy doesn't show; styles.css hides them.
+    source, css = read("app.js"), read("styles.css")
+    recipe = source[source.index("async function recipeView("):source.index("async function recipeFormView(")]
+    card = source[source.index("function recipeCard("):source.index("function recipeSection(")]
+    for hook in ('class: "recipe-sheet"', 'class: "recipe-chapter"', 'class: "recipe-kitchen"'):
+        assert hook in recipe
+    assert 'class: "card-kitchen"' in card and "From the kitchen of" in card
+    assert ".recipe-sheet { display: contents; }" in css
+    assert ".recipe-chapter, .recipe-kitchen, .card-kitchen { display: none; }" in css
+    assert "font-family: var(--heading-font, var(--serif));" in css
+
+
 def test_going_offline_keeps_you_signed_in():
     # A token refresh that can't reach Cognito must not clear the saved sign-in:
     # an installed app is often opened without a connection.
