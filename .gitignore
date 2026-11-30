@@ -11,3 +11,6 @@ __pycache__/
 
 # Local dev server data (accounts and recipes)
 backend/.localdata/
+
+# Design mockups made while brainstorming (not part of the site)
+.superpowers/
