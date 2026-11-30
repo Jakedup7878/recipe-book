@@ -143,6 +143,10 @@ class Preferences(BaseModel):
     font: Literal["serif", "sans"] = "serif"
     textSize: Literal["normal", "large"] = "normal"
     decorations: bool = True
+    # None until the person picks one (shown as the bound book). Kept empty rather than
+    # defaulted, so the site can tell who hasn't chosen yet (the one-time "new look" note).
+    style: Literal["legacy", "book", "binder", "recipe-box"] | None = Field(
+        None, description="Cookbook style; empty means not chosen yet, which shows the bound book.")
     accents: SeasonAccents = Field(default_factory=SeasonAccents,
                                    description="Optional custom accent color per season.")
 

@@ -119,6 +119,16 @@ def test_accounts_and_recipes_survive_a_restart(tmp_path):
         second.stop()
 
 
+def test_site_files_are_rechecked_on_every_load(tmp_path):
+    # Otherwise a browser keeps running an edited app.js or theme.js from its cache.
+    server = LocalServer(tmp_path, seed=False)
+    try:
+        for path in ("/", "/app.js", "/theme.js", "/styles.css"):
+            assert server.client.get(path).headers.get("cache-control") == "no-cache", path
+    finally:
+        server.stop()
+
+
 def test_password_reset_and_lockout(tmp_path):
     server = LocalServer(tmp_path)
     try:

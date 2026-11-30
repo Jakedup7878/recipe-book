@@ -1,7 +1,9 @@
 import importlib
 import json
 import os
+import re
 import sys
+import typing
 
 import pytest
 from moto import mock_aws
@@ -77,6 +79,21 @@ def test_appearance_preferences_are_saved_to_the_account(api):
     assert call(api, "PUT /me/preferences", "alice", {"season": "monsoon"})[0] == 400
     assert call(api, "PUT /me/preferences", "alice", {"accents": {"fall": "red; background:url(x)"}})[0] == 400
     assert call(api, "PUT /me/preferences", "alice", {"extra": 1})[0] == 400
+
+
+def test_cookbook_style_is_saved_with_the_other_preferences(api):
+    status, me = call(api, "PUT /me/preferences", "alice", {"season": "fall", "style": "binder"})
+    assert status == 200 and me["preferences"]["style"] == "binder"
+    assert call(api, "GET /me", "alice")[1]["preferences"]["style"] == "binder"
+    assert call(api, "PUT /me/preferences", "alice", {"style": "fancy"})[0] == 400
+    # Never chosen stays empty, so the one-time note can tell who hasn't picked one.
+    assert call(api, "PUT /me/preferences", "bob", {"season": "fall"})[1]["preferences"]["style"] is None
+    # frontend/theme.js offers exactly the styles the API accepts.
+    theme = open(os.path.join(os.path.dirname(__file__), "..", "..", "frontend", "theme.js"), encoding="utf-8").read()
+    names = re.search(r"const STYLES = \[(.*?)\];", theme).group(1)
+    assert re.findall(r'"([a-z-]+)"', names) == ["legacy", "book", "binder", "recipe-box"]
+    assert set(typing.get_args(typing.get_args(api.Preferences.model_fields["style"].annotation)[0])) == {
+        "legacy", "book", "binder", "recipe-box"}
 
 
 def test_location_preference_stores_only_the_hemisphere(api):

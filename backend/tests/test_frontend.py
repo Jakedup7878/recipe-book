@@ -200,6 +200,14 @@ def test_service_worker_handles_only_the_sites_own_files():
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js isn't installed")
+def test_theme_script_behaves():
+    # Runs theme.js against a fake page: see theme.test.js.
+    result = subprocess.run(["node", "--test", os.path.join(os.path.dirname(__file__), "theme.test.js")],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js isn't installed")
 @pytest.mark.parametrize("script", ["app.js", "theme.js", "sw.js"])
 def test_frontend_scripts_parse(script):
     result = subprocess.run(["node", "--check", os.path.join(FRONTEND, script)], capture_output=True, text=True)

@@ -8,9 +8,14 @@
 (function () {
   const STORAGE_KEY = "recipe-book-appearance";
   const SEASONS = ["fall", "winter", "spring", "summer"];
+  // Cookbook styles: each heirloom one has its own file in styles/; "legacy" is the
+  // original look. backend/recipe_api/main.py accepts exactly these names.
+  const STYLES = ["legacy", "book", "binder", "recipe-box"];
+  const DEFAULT_STYLE = "book";
   const DEFAULTS = {
     season: "auto", hemisphere: "north", followLocation: false,
     mode: "system", font: "serif", textSize: "normal", decorations: true, accents: {},
+    style: null,  // not chosen yet: shown as DEFAULT_STYLE
   };
   const OPPOSITE = { spring: "fall", summer: "winter", fall: "spring", winter: "summer" };
   const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
@@ -34,6 +39,7 @@
     const merged = { ...DEFAULTS, ...value, accents };
     if (merged.hemisphere !== "south") merged.hemisphere = "north";
     merged.followLocation = merged.followLocation === true;
+    if (!STYLES.includes(merged.style)) merged.style = null;
     return merged;
   }
 
@@ -78,6 +84,10 @@
         { enableHighAccuracy: false, maximumAge: 6 * 60 * 60 * 1000, timeout: 15000 },
       );
     });
+  }
+
+  function resolvedStyle(p = prefs) {
+    return p.style || DEFAULT_STYLE;
   }
 
   function resolvedMode(p = prefs) {
@@ -145,6 +155,7 @@
     prefs = normalize(next);
     const season = resolvedSeason();
     root.dataset.season = season;
+    root.dataset.style = resolvedStyle();
     root.dataset.mode = resolvedMode();
     root.dataset.font = prefs.font;
     root.dataset.textSize = prefs.textSize;
@@ -158,12 +169,14 @@
 
   window.RecipeTheme = {
     SEASONS,
+    STYLES,
     DEFAULTS,
     get: () => normalize(prefs),
     apply,
     save(next) { apply(next); writeStored(prefs); return normalize(prefs); },
     seasonFor,
     resolvedSeason,
+    resolvedStyle,
     locationPermission,
     detectHemisphere,
     resolvedMode,

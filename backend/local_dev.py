@@ -206,6 +206,10 @@ def build_local_app(data_dir=DEFAULT_DATA_DIR, seed_first_run=True, announce=pri
         if (request.method in ("POST", "PUT", "DELETE") and response.status_code < 400
                 and request.url.path != "/local-cognito"):
             await run_in_threadpool(save_snapshot, snapshot_path)
+        # Browsers re-check every file on each load (a quick "not modified" when unchanged),
+        # so an edited app.js or theme.js shows up on the next reload.
+        if request.method == "GET":
+            response.headers.setdefault("Cache-Control", "no-cache")
         return response
 
     if first_run and seed_first_run:
