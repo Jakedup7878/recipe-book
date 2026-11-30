@@ -32,3 +32,194 @@
   font-display: swap;
   src: url("../fonts/caveat.woff2") format("woff2");
 }
+
+/* ---- 1. Card stock and ink ----
+   Plain hex values: theme.js reads --bg to keep custom accent colors readable.
+   The season still supplies --accent (titles and tabs) and --family. */
+html[data-style="recipe-box"] {
+  --hand: "Kalam", "Segoe Print", "Bradley Hand", cursive;     /* neat handwriting */
+  --scrawl: "Caveat", "Segoe Print", "Bradley Hand", cursive;  /* quick notes */
+  --heading-font: var(--hand);
+  --pen: #2b3a67;                    /* blue ink */
+  --rule: #b7cbe3;                   /* the card's printed blue lines */
+  --margin-line: #e5a3a3;            /* the red margin line */
+  --top-rule: #d26d6d;               /* the red line across the top */
+  --line-gap: 1.75rem;
+  --bg: #ece6d9;
+  --surface: #fefdf7;
+  --surface-2: #f2efe5;
+  --text: #2c2925;
+  --muted: #625c53;
+  --border: #d8d1c2;
+  --radius: 3px;
+}
+
+/* Dark: the same cards, as if under a lamp at night. */
+html[data-style="recipe-box"][data-mode="dark"] {
+  --pen: #b9c8f0;
+  --rule: #343c4a;
+  --margin-line: #6e3e40;
+  --top-rule: #b25a5a;
+  --bg: #15171b;
+  --surface: #23262c;
+  --surface-2: #2c3037;
+  --text: #ece8df;
+  --muted: #b9b2a6;
+  --border: #3d424b;
+}
+
+/* ---- 2. The page around everything ---- */
+/* The header is the tin's lid: the season's color in a gingham check. */
+html[data-style="recipe-box"][data-decorations="on"] .topbar {
+  background:
+    repeating-linear-gradient(0deg, rgb(255 255 255 / 0.11) 0 9px, transparent 9px 18px),
+    repeating-linear-gradient(90deg, rgb(255 255 255 / 0.11) 0 9px, transparent 9px 18px),
+    linear-gradient(120deg, var(--header-from), var(--header-to));
+}
+html[data-style="recipe-box"] .brand { font-weight: 700; }
+html[data-style="recipe-box"] :is(h1, h2, h3) { font-weight: 700; }
+
+/* ---- 3. The recipe page: a large index card ----
+   Like a real card, the top is blank under the red line, and the blue lines run only
+   behind the lists, one text line apart, so the writing sits on them. (Lines behind
+   everything would cross through the title and buttons.) */
+html[data-style="recipe-box"] .recipe-sheet {
+  display: block;
+  position: relative;
+  margin: 12px 0 26px;
+  padding: 26px 30px 30px 66px;
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--top-rule);
+  border-radius: 2px;
+  background:
+    linear-gradient(90deg, transparent 47px, var(--margin-line) 47px 48px, transparent 48px),
+    var(--surface);
+  box-shadow: 0 3px 10px rgb(0 0 0 / 0.16);
+}
+html[data-style="recipe-box"] .recipe-sheet :is(.ingredients, .steps) {
+  background: repeating-linear-gradient(to bottom, transparent 0 calc(var(--line-gap) - 1px), var(--rule) calc(var(--line-gap) - 1px) var(--line-gap));
+}
+/* A strip of tape holding the card in. */
+html[data-style="recipe-box"][data-decorations="on"] .recipe-sheet::before {
+  content: "";
+  position: absolute;
+  top: -13px;
+  left: calc(50% - 50px);
+  width: 100px;
+  height: 24px;
+  background: rgb(240 225 170 / 0.75);
+  transform: rotate(2deg);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+
+/* The tab: who can see this recipe. */
+html[data-style="recipe-box"] .recipe-chapter {
+  display: inline-block;
+  margin-bottom: 4px;
+  font: 700 0.75rem/1 var(--sans);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+html[data-style="recipe-box"] .recipe-sheet .recipe-title {
+  font-size: 2.2rem;
+  line-height: 1.15;
+  color: var(--accent);
+}
+html[data-style="recipe-box"] .recipe-kitchen {
+  display: block;
+  font-family: var(--scrawl);
+  font-size: 1.45rem;
+  line-height: 1.2;
+  color: var(--pen);
+}
+html[data-style="recipe-box"] .recipe-sheet .description { line-height: var(--line-gap); margin: 0 0 18px; }
+
+/* Ingredients in handwriting (short lines); steps stay in clear print on the lines. */
+html[data-style="recipe-box"] .recipe-sheet .recipe-layout { margin: 0; gap: 28px; }
+html[data-style="recipe-box"] .recipe-sheet .recipe-layout .card {
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+html[data-style="recipe-box"] .recipe-sheet .recipe-layout h2 {
+  font: 700 0.8rem/1 var(--sans);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 8px;
+}
+html[data-style="recipe-box"] .recipe-sheet .ingredients { font-family: var(--hand); font-size: 1.12rem; color: var(--pen); }
+html[data-style="recipe-box"] .recipe-sheet :is(.ingredients, .steps) li { border-bottom: none; padding-top: 0; padding-bottom: 0; line-height: var(--line-gap); }
+html[data-style="recipe-box"] .recipe-sheet .steps li::before {
+  top: 0;
+  width: 1.4rem;
+  height: 1.4rem;
+  font-size: 0.85rem;
+  background: transparent;
+  border: 1.5px solid var(--accent);
+  font-family: var(--hand);
+}
+
+/* The author's "Who can see this" panel: a sticky note. */
+html[data-style="recipe-box"] .recipe-sheet .sharing-card { box-shadow: 0 1px 3px rgb(0 0 0 / 0.12); }
+
+/* ---- 4. Recipe cards in lists: small index cards (the blank side, red line on top) ---- */
+html[data-style="recipe-box"] .recipe-card { border-top: 3px solid var(--top-rule); border-radius: 2px; }
+html[data-style="recipe-box"][data-decorations="on"] .grid .recipe-card:nth-child(odd) { transform: rotate(-0.8deg); }
+html[data-style="recipe-box"][data-decorations="on"] .grid .recipe-card:nth-child(even) { transform: rotate(0.7deg); }
+html[data-style="recipe-box"][data-decorations="on"] .grid .recipe-card:hover { transform: translateY(-2px); }
+html[data-style="recipe-box"] .recipe-card .card-title { font-size: 1.3rem; color: var(--accent); }
+html[data-style="recipe-box"] .card-kitchen {
+  display: block;
+  margin-top: -4px;
+  font-family: var(--scrawl);
+  font-size: 1.25rem;
+  line-height: 1.1;
+  color: var(--pen);
+}
+
+/* ---- 5. Narrow screens ---- */
+@media (max-width: 600px) {
+  html[data-style="recipe-box"] .recipe-sheet {
+    padding: 24px 16px 22px 42px;
+    background:
+      linear-gradient(90deg, transparent 29px, var(--margin-line) 29px 30px, transparent 30px),
+      var(--surface);
+  }
+  html[data-style="recipe-box"] .recipe-sheet .recipe-title { font-size: 1.8rem; }
+}
+
+/* ---- 6. Preview in Appearance (independent of the page's own style) ---- */
+.style-swatch[data-swatch="recipe-box"] {
+  position: relative;
+  padding-left: 30px;
+  border-top: 3px solid #d26d6d;
+  border-radius: 2px;
+  color: #2c2925;
+  background:
+    linear-gradient(90deg, transparent 21px, #e5a3a3 21px 22px, transparent 22px),
+    repeating-linear-gradient(to bottom, transparent 0 13px, #b7cbe3 13px 14px),
+    #fefdf7;
+  transform: rotate(-1deg);
+}
+.style-swatch[data-swatch="recipe-box"]::before {
+  content: "";
+  position: absolute;
+  top: -8px;
+  left: calc(50% - 22px);
+  width: 44px;
+  height: 14px;
+  background: rgb(240 225 170 / 0.8);
+  transform: rotate(3deg);
+}
+.style-swatch[data-swatch="recipe-box"] .swatch-title { font-family: "Kalam", cursive; font-weight: 700; font-size: 1.1rem; color: var(--accent); }
+.style-swatch[data-swatch="recipe-box"] .swatch-line { background: transparent; }
+html[data-mode="dark"] .style-swatch[data-swatch="recipe-box"] {
+  color: #ece8df;
+  background:
+    linear-gradient(90deg, transparent 21px, #6e3e40 21px 22px, transparent 22px),
+    repeating-linear-gradient(to bottom, transparent 0 13px, #343c4a 13px 14px),
+    #23262c;
+}
