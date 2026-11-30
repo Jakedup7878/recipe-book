@@ -162,6 +162,19 @@ def test_long_words_in_recipes_wrap_instead_of_widening_the_page():
     assert ".recipe-title, .card-title, .card-desc, .description, .ingredients li, .steps li "            "{ overflow-wrap: anywhere; }" in css
 
 
+def test_appearance_offers_every_cookbook_style():
+    source = read("app.js")
+    view = source[source.index("function appearanceView("):source.index("// ---------- sign in")]
+    assert '"Cookbook style"' in view and "Theme.STYLES" in view and 'class: "style-tile"' in view
+    assert "update({ style" in view and 'style: "book" })' in view
+    for name in ("Bound book", "Family binder", "Recipe box", "Legacy"):
+        assert name in view
+    # Every style has a preview: the heirloom ones in their own files, Legacy in styles.css.
+    for name in ("book", "binder", "recipe-box"):
+        assert f'.style-swatch[data-swatch="{name}"]' in read(f"styles/{name}.css")
+    assert '.style-swatch[data-swatch="legacy"]' in read("styles.css")
+
+
 def test_going_offline_keeps_you_signed_in():
     # A token refresh that can't reach Cognito must not clear the saved sign-in:
     # an installed app is often opened without a connection.

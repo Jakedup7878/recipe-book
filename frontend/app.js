@@ -1244,6 +1244,27 @@ function appearanceView() {
       h("div", { class: "accent-row" }, picker, h("span", { class: "hint", text: "Accent" }), reset, tag));
   });
 
+  // Cookbook style: one tile per style, each showing a small recipe card drawn by that
+  // style's own file (.style-swatch[data-swatch]; Legacy's is in styles.css). Legacy last.
+  const STYLE_NAMES = {
+    book: ["Bound book", "A printed family cookbook"],
+    binder: ["Family binder", "Hole-punched pages from a well-used binder"],
+    "recipe-box": ["Recipe box", "Handwritten index cards from the recipe tin"],
+    legacy: ["Legacy", "The site's original look"],
+  };
+  const styleTiles = Theme.STYLES.filter((style) => style !== "legacy").concat("legacy").map((style) => {
+    const [name, about] = STYLE_NAMES[style];
+    const tile = h("button", { type: "button", class: "style-tile", onclick: () => update({ style }) },
+      h("div", { class: "style-swatch", "data-swatch": style, "aria-hidden": "true" },
+        h("div", { class: "swatch-title", text: "Pumpkin Bread" }),
+        h("div", { class: "swatch-line" }),
+        h("div", { class: "swatch-line short" })),
+      h("strong", { text: name }),
+      h("span", { class: "muted", text: about }));
+    controls.push([tile, (p) => tile.setAttribute("aria-pressed", String(Theme.resolvedStyle(p) === style))]);
+    return tile;
+  });
+
   const decorations = h("input", { type: "checkbox", onchange: () => update({ decorations: decorations.checked }) });
   controls.push([decorations, (p) => { decorations.checked = p.decorations; }]);
 
@@ -1255,6 +1276,11 @@ function appearanceView() {
           ? "Your choices are saved to your account and follow you to other devices."
           : "Your choices are saved on this device. Sign in to keep them on every device." })),
       status),
+    h("section", { class: "card settings-section" },
+      h("h2", { text: "Cookbook style" }),
+      h("p", { class: "hint", text: "How the site looks: a printed family cookbook, a well-used binder, " +
+                                     "a box of index cards, or the original look." }),
+      h("div", { class: "style-grid" }, styleTiles)),
     h("section", { class: "card settings-section" },
       h("h2", { text: "Season" }),
       segmented("Theme", "Auto switches with the calendar for your hemisphere.", "season",
@@ -1282,7 +1308,7 @@ function appearanceView() {
       type: "button",
       class: "secondary",
       text: "Reset to defaults",
-      onclick: () => update({ ...Theme.DEFAULTS, accents: {} }),
+      onclick: () => update({ ...Theme.DEFAULTS, accents: {}, style: "book" }),
     })),
   );
   refresh();

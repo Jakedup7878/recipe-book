@@ -687,6 +687,44 @@ button.code:hover { border-style: solid; filter: none; }
 }
 .selected-tag { font-size: 0.8rem; font-weight: 600; color: var(--accent); }
 
+/* Cookbook style tiles. Each holds a small recipe card (.style-swatch) drawn by its own
+   style's file, so the four previews look right whichever style the page is in. */
+.style-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
+@media (max-width: 560px) { .style-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } }
+.style-tile {
+  display: grid;
+  gap: 2px;
+  align-content: start;
+  padding: 14px 12px 12px;
+  text-align: left;
+  font-weight: 400;
+  color: var(--text);
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.style-tile:hover { filter: none; border-color: var(--accent-border); }
+.style-tile[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.style-tile strong { margin-top: 12px; }
+.style-swatch { display: grid; gap: 6px; align-content: start; min-height: 92px; padding: 12px 14px 14px; overflow-wrap: anywhere; }
+.style-swatch .swatch-title { font-weight: 700; line-height: 1.2; }
+.style-swatch .swatch-line { width: 85%; }
+.style-swatch .swatch-line.short { width: 55%; }
+/* Legacy's preview: the original rounded card, in fixed colors. */
+.style-swatch[data-swatch="legacy"] {
+  font-family: var(--sans);
+  color: #3b2416;
+  background: #fffaf3;
+  border: 1px solid #ead6bf;
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 6px 14px rgb(0 0 0 / 0.06);
+}
+.style-swatch[data-swatch="legacy"] .swatch-title { font-family: var(--serif); }
+.style-swatch[data-swatch="legacy"] .swatch-line { background: #f6e7d3; }
+html[data-mode="dark"] .style-swatch[data-swatch="legacy"] { color: #f3e6d8; background: #2a1c15; border-color: #4a3427; }
+html[data-mode="dark"] .style-swatch[data-swatch="legacy"] .swatch-line { background: #34241b; }
+
 .segmented { display: inline-flex; flex-wrap: wrap; gap: 4px; padding: 4px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); }
 @media (max-width: 560px) { .segmented { border-radius: 16px; } }
 .segmented button { background: transparent; color: var(--text); border-color: transparent; font-weight: 500; }
