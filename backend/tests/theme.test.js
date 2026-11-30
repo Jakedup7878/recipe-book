@@ -50,3 +50,13 @@ test("each style is applied", () => {
     assert.equal(root.dataset.style, style);
   }
 });
+
+test("the note is for members from before the release who haven't chosen a style", () => {
+  const { theme } = loadTheme();
+  const before = { createdAt: "2026-11-02T10:00:00+00:00", preferences: null };
+  assert.equal(theme.needsStyleNote(before), true);
+  assert.equal(theme.needsStyleNote({ ...before, preferences: { season: "fall" } }), true);
+  assert.equal(theme.needsStyleNote({ ...before, preferences: { style: "binder" } }), false);
+  assert.equal(theme.needsStyleNote({ createdAt: "2026-12-05T10:00:00+00:00", preferences: null }), false);
+  assert.equal(theme.needsStyleNote(null), false);
+});

@@ -175,6 +175,18 @@ def test_appearance_offers_every_cookbook_style():
     assert '.style-swatch[data-swatch="legacy"]' in read("styles.css")
 
 
+def test_style_note_says_exactly_what_was_agreed():
+    # Members from before the cookbook styles see this once; the wording was agreed with the owner.
+    source = read("app.js")
+    assert ('"New look! Family Foodie Book now looks like a family cookbook. '
+            'You can choose another style, or the old look (Legacy), in Appearance."') in source
+    assert '"Open Appearance"' in source and '"Got it"' in source
+    note = source.split("function showStyleNoteIfNeeded(")[1]
+    note = note.split("function ")[0]  # up to the next function
+    # "Got it" saves the style being shown, so it counts as a choice and the note never returns.
+    assert "style: Theme.resolvedStyle()" in note and "Theme.needsStyleNote(" in note
+
+
 def test_going_offline_keeps_you_signed_in():
     # A token refresh that can't reach Cognito must not clear the saved sign-in:
     # an installed app is often opened without a connection.

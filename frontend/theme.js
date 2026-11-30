@@ -12,6 +12,10 @@
   // original look. backend/recipe_api/main.py accepts exactly these names.
   const STYLES = ["legacy", "book", "binder", "recipe-box"];
   const DEFAULT_STYLE = "book";
+  // Members who joined before this moment had the original look, so they get a one-time
+  // note about the new one. Same format as the profile's createdAt (UTC, "+00:00"), so the
+  // two compare correctly as plain strings.
+  const STYLE_RELEASED_AT = "2026-12-01T00:00:00+00:00";
   const DEFAULTS = {
     season: "auto", hemisphere: "north", followLocation: false,
     mode: "system", font: "serif", textSize: "normal", decorations: true, accents: {},
@@ -88,6 +92,13 @@
 
   function resolvedStyle(p = prefs) {
     return p.style || DEFAULT_STYLE;
+  }
+
+  // True for a member from before the cookbook styles who hasn't picked one yet: their
+  // site changed look without them asking, so it says so once. Picking any style (or
+  // "Got it", which saves the one shown) turns it off for good, on every device.
+  function needsStyleNote(profile) {
+    return Boolean(profile && profile.createdAt < STYLE_RELEASED_AT && !profile.preferences?.style);
   }
 
   function resolvedMode(p = prefs) {
@@ -177,6 +188,7 @@
     seasonFor,
     resolvedSeason,
     resolvedStyle,
+    needsStyleNote,
     locationPermission,
     detectHemisphere,
     resolvedMode,

@@ -252,6 +252,7 @@ async function signOut() {
   const tokens = tokenStore.read();
   tokenStore.clear();
   me = null;
+  showStyleNoteIfNeeded();
   go("#/", "You're signed out.");
   // Revoke the refresh token in the background so a copied token can't be used later.
   if (tokens?.refreshToken) cognito("RevokeToken", { Token: tokens.refreshToken }).catch(() => {});
@@ -334,6 +335,30 @@ async function loadMe() {
   me = (await idToken()) ? await api("/me") : null;
   // The account's saved look wins over this device's, so it follows you between devices.
   if (me?.preferences) Theme.save(me.preferences);
+  showStyleNoteIfNeeded();  // runs on every page load and after every sign-in
+}
+
+// ---------- the one-time "new look" note ----------
+
+let styleNote = null;  // built the first time it's needed, then shown or hidden
+
+// Members from before the cookbook styles had the original look, so the first time they
+// come back they're told once, just under the notice bar. It goes away for good once
+// their account holds a style: "Got it" saves the one shown, or they pick one in Appearance.
+function showStyleNoteIfNeeded() {
+  const show = Theme.needsStyleNote(me);
+  if (show && !styleNote) {
+    styleNote = h("aside", { class: "style-note", "aria-label": "About the new look" },
+      // The wording agreed with the owner (test_style_note_says_exactly_what_was_agreed).
+      h("p", { text: "New look! Family Foodie Book now looks like a family cookbook. You can choose another style, or the old look (Legacy), in Appearance." }),
+      h("div", { class: "style-note-actions" },
+        h("a", { href: "#/appearance", text: "Open Appearance" }),
+        // Saving the style being shown counts as a choice, so the note never comes back.
+        h("button", { type: "button", text: "Got it",
+                      onclick: () => savePreferences({ ...Theme.get(), style: Theme.resolvedStyle() }) })));
+    notice.after(styleNote);
+  }
+  if (styleNote) styleNote.hidden = !show;
 }
 
 // ---------- views ----------
@@ -1128,6 +1153,10 @@ function savePreferences(next, statusEl) {
     say("Saved on this device.");
     return;
   }
+  // What the account holds once the save below lands; the "new look" note reads it, so
+  // picking a style (or "Got it") hides the note now rather than after the save.
+  me = { ...me, preferences: saved };
+  showStyleNoteIfNeeded();
   say("Saving…");
   clearTimeout(preferenceSaveTimer);
   // Wait for a pause so dragging a color picker doesn't send a request per pixel.

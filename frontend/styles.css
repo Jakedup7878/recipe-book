@@ -484,6 +484,28 @@ textarea { min-height: 130px; resize: vertical; }
 }
 @media (max-width: 1040px) { .notice { margin: 16px 16px 0; } }
 
+/* The one-time "new look" note (app.js showStyleNoteIfNeeded), under the notice bar. */
+.style-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  max-width: 1008px;
+  margin: 16px auto 0;
+  padding: 12px 16px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--accent-border);
+  border-left: 4px solid var(--accent);
+}
+.style-note[hidden] { display: none; }
+.style-note p { flex: 1 1 320px; margin: 0; }
+.style-note-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+/* 44px: big enough to tap. (The site's other buttons are 40px; Legacy keeps them as they are.) */
+.style-note-actions :is(a, button) { min-height: 44px; }
+.style-note-actions a { display: inline-flex; align-items: center; font-weight: 600; }
+@media (max-width: 1040px) { .style-note { margin: 16px 16px 0; } }
+
 .code { font-family: ui-monospace, Consolas, monospace; font-size: 1.3rem; letter-spacing: 3px; font-weight: 700; }
 
 /* Recipe page */
