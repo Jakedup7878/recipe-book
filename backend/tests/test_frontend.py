@@ -148,6 +148,13 @@ def test_style_hooks_exist_and_legacy_hides_them():
     assert "font-family: var(--heading-font, var(--serif));" in css
 
 
+def test_long_words_in_recipes_wrap_instead_of_widening_the_page():
+    # A 72-letter word in an ingredient once made the recipe page 620px wide on a 375px phone.
+    css = read("styles.css")
+    assert ".recipe-layout > * { min-width: 0; }" in css
+    assert ".recipe-title, .card-title, .card-desc, .description, .ingredients li, .steps li "            "{ overflow-wrap: anywhere; }" in css
+
+
 def test_going_offline_keeps_you_signed_in():
     # A token refresh that can't reach Cognito must not clear the saved sign-in:
     # an installed app is often opened without a connection.

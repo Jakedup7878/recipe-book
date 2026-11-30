@@ -492,6 +492,10 @@ textarea { min-height: 130px; resize: vertical; }
 .recipe-layout .card, .grid .card { margin-bottom: 0; }
 .card > h2:first-child { margin-top: 0; }
 @media (max-width: 720px) { .recipe-layout { grid-template-columns: 1fr; } }
+/* A very long word (a pasted link, a run-on name) breaks rather than widening the page
+   past a phone's screen; grid items may shrink below their longest word. */
+.recipe-layout > * { min-width: 0; }
+.recipe-title, .card-title, .card-desc, .description, .ingredients li, .steps li { overflow-wrap: anywhere; }
 .recipe-layout h2 { margin-top: 0; }
 .ingredients { list-style: none; padding: 0; margin: 0; }
 .ingredients li { padding: 7px 0; border-bottom: 1px dashed var(--border); }
