@@ -1,0 +1,34 @@
+/* ==========================================================================
+   Cookbook style: Recipe box (data-style="recipe-box")
+   Grandma's tin of index cards: ruled cards with a red margin line, a handwritten
+   title and lists, "From the kitchen of …" in handwriting, a tab, and cards
+   taped in at a slight tilt.
+
+   Every rule is scoped to html[data-style="recipe-box"], so this file does nothing
+   in the other styles. styles.css is the base underneath. The season's --accent
+   and --family colors still apply.
+   ========================================================================== */
+
+/* Kalam and Caveat: SIL Open Font License (see the license files in ../fonts).
+   Each downloads only when it's used. */
+@font-face {
+  font-family: "Kalam";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/kalam-400.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Kalam";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("../fonts/kalam-700.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Caveat";
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url("../fonts/caveat.woff2") format("woff2");
+}

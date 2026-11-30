@@ -1,0 +1,27 @@
+/* ==========================================================================
+   Cookbook style: Bound book (data-style="book", the default)
+   A printed, cloth-bound family cookbook: a book typeface for headings and recipe
+   text, a small-caps chapter line, an ornament under the title, a drop cap, a
+   ribbon bookmark and stacked page edges.
+
+   Every rule is scoped to html[data-style="book"], so this file does nothing in
+   the other styles. styles.css is the base underneath; this file only changes
+   what the book needs. The season's --accent and --family colors still apply.
+   ========================================================================== */
+
+/* EB Garamond (SIL Open Font License; see ../fonts/eb-garamond-OFL.txt). The browser
+   only downloads it when text on the page actually uses it. */
+@font-face {
+  font-family: "EB Garamond";
+  font-style: normal;
+  font-weight: 400 600;
+  font-display: swap;
+  src: url("../fonts/eb-garamond.woff2") format("woff2");
+}
+@font-face {
+  font-family: "EB Garamond";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/eb-garamond-italic.woff2") format("woff2");
+}

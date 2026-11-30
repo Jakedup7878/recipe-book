@@ -1,0 +1,41 @@
+/* ==========================================================================
+   Cookbook style: Family binder (data-style="binder")
+   Hole-punched pages that have been through a lot of kitchens: aged paper with a
+   faint coffee ring, old-press headings, typewritten ingredients and steps, and
+   the description as a handwritten note in the margin.
+
+   Every rule is scoped to html[data-style="binder"], so this file does nothing in
+   the other styles. styles.css is the base underneath. The season's --accent and
+   --family colors still apply.
+   ========================================================================== */
+
+/* IM Fell English and Caveat: SIL Open Font License; Special Elite: Apache 2.0
+   (see the license files in ../fonts). Each downloads only when it's used. */
+@font-face {
+  font-family: "IM Fell English";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/im-fell-english.woff2") format("woff2");
+}
+@font-face {
+  font-family: "IM Fell English";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/im-fell-english-italic.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Special Elite";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../fonts/special-elite.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Caveat";
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url("../fonts/caveat.woff2") format("woff2");
+}

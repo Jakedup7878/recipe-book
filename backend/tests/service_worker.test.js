@@ -35,7 +35,7 @@ function loadWorker() {
   };
   const caches = {
     async open() { return cache; },
-    async keys() { return ["foodie-shell-v0", "foodie-shell-v1"]; },
+    async keys() { return ["foodie-shell-v0", "foodie-shell-v1", "foodie-fonts-v1"]; },
     async delete(name) { deleted.push(name); return true; },
   };
   const self = {
@@ -110,8 +110,24 @@ test("offline with nothing saved, a request fails as it would without the worker
   await assert.rejects(sw.request(`${ORIGIN}/app.js`), TypeError);
 });
 
-test("a new version deletes the old version's saved copies", async () => {
+test("a new version deletes the old version's saved copies, but keeps the saved fonts", async () => {
   const sw = loadWorker();
   await sw.lifecycle("activate");
   assert.deepEqual(sw.deleted, ["foodie-shell-v0"]);
+});
+
+test("fonts are saved the first time they're used and come from the copy after that", async () => {
+  const sw = loadWorker();
+  const font = `${ORIGIN}/fonts/kalam-400.woff2`;
+  assert.equal(await sw.request(font), `fresh ${font}`);
+  sw.state.online = false;
+  assert.equal(await sw.request(font), `fresh ${font}`);
+  // A font this device never used isn't there offline: it fails like any request,
+  // and the page falls back to the system font.
+  await assert.rejects(sw.request(`${ORIGIN}/fonts/caveat.woff2`), TypeError);
+  // Online again, the saved copy is used without asking the network.
+  sw.state.online = true;
+  const before = sw.state.fetched.length;
+  await sw.request(font);
+  assert.equal(sw.state.fetched.length, before);
 });

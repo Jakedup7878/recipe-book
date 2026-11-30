@@ -186,9 +186,39 @@ def test_service_worker_saves_every_file_the_app_needs():
     # A file left out of SHELL would be missing when the installed app opens offline.
     shell = set(service_worker_shell())
     served = {name for name in os.listdir(FRONTEND) if os.path.isfile(os.path.join(FRONTEND, name))}
+    served |= {f"styles/{name}" for name in os.listdir(os.path.join(FRONTEND, "styles"))}
     assert served - {"sw.js"} <= shell, "add new frontend files to SHELL in sw.js"
     # config.json is written by the deploy (and by the local dev server); "./" is the home page.
     assert shell - served == {"./", "config.json"}
+    # Fonts are saved when first used instead, so nobody downloads fonts their style doesn't use.
+    assert not [path for path in shell if path.startswith("fonts/")]
+
+
+FONTS = {"caveat.woff2": 74932, "eb-garamond.woff2": 44336, "eb-garamond-italic.woff2": 25388,
+         "im-fell-english.woff2": 59880, "im-fell-english-italic.woff2": 57808, "kalam-400.woff2": 22336,
+         "kalam-700.woff2": 22144, "special-elite.woff2": 53296}
+STYLE_FILES = ["styles/book.css", "styles/binder.css", "styles/recipe-box.css"]
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_pages_load_every_cookbook_style_after_the_base_styles(page):
+    # After styles.css, so a style's rules win over the Legacy ones they replace.
+    html = read(page)
+    assert all(html.index(f'href="{f}"') > html.index('href="styles.css"') for f in STYLE_FILES)
+
+
+def test_fonts_are_the_approved_files_with_their_licenses():
+    folder = os.path.join(FRONTEND, "fonts")
+    woff2 = {n: os.path.getsize(os.path.join(folder, n)) for n in os.listdir(folder) if n.endswith(".woff2")}
+    assert woff2 == FONTS
+    for family in ("caveat", "eb-garamond", "im-fell-english", "kalam"):
+        assert os.path.isfile(os.path.join(folder, f"{family}-OFL.txt"))
+    assert os.path.isfile(os.path.join(folder, "special-elite-LICENSE.txt"))
+    for name in STYLE_FILES:
+        css = read(name)
+        assert "http" not in css and "@import" not in css
+        for url in re.findall(r'url\("\.\./fonts/([^"]+)"\)', css):
+            assert url in FONTS, (name, url)
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js isn't installed")
