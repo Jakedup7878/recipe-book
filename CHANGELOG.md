@@ -41,7 +41,7 @@ Notable changes to Recipe Book. Newest first.
 
 ### Tests
 
-- **10 new pytest tests and 6 new Node tests.** Full suite: 133 passed; bandit is clean.
+- **10 new pytest tests, 5 new Node tests and 1 updated.** Full suite: 133 passed; bandit is clean.
   - `test_frontend.py`:
     - the hooks exist and Legacy hides them;
     - every page links the three style files after `styles.css`;
@@ -55,7 +55,7 @@ Notable changes to Recipe Book. Newest first.
     - an unknown style is ignored;
     - each style is applied;
     - the note is only for members from before the release who haven't chosen a style.
-  - `service_worker.test.js`: fonts are saved on first use and served from the copy; a new version keeps the saved fonts.
+  - `service_worker.test.js`: fonts are saved on first use and served from the copy (new); a new version keeps the saved fonts (updated).
   - `test_handler.py`: the style is saved with the other preferences, unknown names are refused, and it stays empty until chosen.
   - `test_local_dev.py`: the site's files are re-checked on every load.
 - **Flaky, not changed here:** `test_rate_limit_returns_429` failed once and passed when re-run. The limiter counts in fixed 60-second windows on the clock, so 11 comments that happen to straddle a minute boundary split across two windows.
