@@ -129,6 +129,7 @@ Design notes:
   - This was added after a recipe was saved three times on 2026-11-10: the server was starting up (2 seconds), and Publish was tapped three times.
 - **Rate-limit counters expire automatically** through DynamoDB TTL, at no cost.
 - **Retention.** The table and the Cognito user pool use `RemovalPolicy.RETAIN`: deleting the stack, or a change that would replace them, leaves the real data in place. Everything else is rebuildable and is deleted with the stack.
+- **Backups.** The table has point-in-time recovery (any second of the last 35 days, about 5 minutes behind the present) and deletion protection, both set in `infra/recipe_stack.py`. A restore always makes a new table; how to get data back from it is in [operations.md, "Restoring the table"](operations.md#restoring-the-table).
 
 ## 4. Security model
 

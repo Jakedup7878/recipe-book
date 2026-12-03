@@ -147,6 +147,32 @@ Why: on 2026-10-27 the `byAuthor` index and the "My recipes" code shipped in one
 - **Never change the table's primary key** (`pk`, `sk`), its name or its billing setup in a way the diff shows as a replacement. CloudFormation would create a new, empty table, and RETAIN would leave the old one, with all the data, disconnected. Reject the approval if you see that.
 - **Prefer index keys that existing items already have.** `byAuthor` uses `authorId` and `createdAt`, so DynamoDB filled it in for old recipes automatically. A brand-new attribute would need a backfill script first.
 
+### Restoring the table
+
+The table keeps **35 days of point-in-time recovery** and has **deletion protection**, both set in `infra/recipe_stack.py` and pinned by `test_recipe_stack.py`. Restore when the **data** is wrong or gone: a bad deploy wrote bad items, or something was deleted by mistake. If the site is broken but the data is fine, roll back the code instead.
+
+**Know this before you need it** (from a practice restore on 2026-11-30):
+- **A restore always makes a new table.** It can't write over the live one, and the API keeps reading the live one.
+- **The newest moment you can restore to is about 5 minutes ago.** Anything written in those last minutes isn't in a restore.
+- __TIMING__
+- __NOT_COPIED__
+
+**Steps:**
+1. **Stop the damage first.** If a deploy is writing bad data, revert the commit, push and approve, so the restore isn't spoiled straight away.
+2. **Pick the moment just before the damage**, in UTC. The deploy's time is in CodePipeline; the API access logs (`RecipeBook-ApiAccessLogs…`) show each request's route, status and time.
+3. **Restore into a new table** (name it for the day):
+
+   ```bash
+   aws dynamodb restore-table-to-point-in-time --source-table-name RecipeBook-TableCD117FA1-F6S0IFRUF779 --target-table-name recipe-book-restore-20261130 --restore-date-time 2026-11-30T21:00:00Z --billing-mode-override PAY_PER_REQUEST --profile recipe-book --region us-east-2
+   ```
+
+4. **Wait until it's `ACTIVE`:** `aws dynamodb wait table-exists --table-name recipe-book-restore-20261130 --profile recipe-book --region us-east-2`. It gives up after about 8 minutes; run it again if so.
+5. **Check it.** Count the items of each kind (`USER#`, `RECIPE#`, `FAMILY#`, `INVITE#`; ignore `RATE#`, which expire) in both tables, and look at the items you expect to get back.
+6. **Copy back only what was damaged, into the live table.** Keep the API on the table CloudFormation manages. Pointing it at the restored table would mean editing the Lambda's `TABLE_NAME` by hand, the next deploy would undo that, and the restored table lacks the live one's settings. Copying back also keeps everything written since the restore point. Copy whole groups, for example everything under one `RECIPE#<id>` plus the `SHARE#` items, so feeds and families stay consistent. **There's no copy-back script yet:** write and test one before you need it.
+7. **Delete the restored table** when you're done.
+
+A restore is billed by the amount of data restored; for this table that rounds to $0.00.
+
 ## 5. Deploy from scratch (a new AWS account or Region)
 
 1. Complete the setup in §1.

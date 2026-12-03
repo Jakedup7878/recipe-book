@@ -178,6 +178,12 @@ class RecipeBookStack(Stack):
                     sort_key=dynamodb.Attribute(name="createdAt", type=dynamodb.AttributeType.STRING),
                 ),
             ],
+            # Restore to any second of the last 35 days (see docs/operations.md, "Restoring the table"),
+            # and refuse deletes from the console or CLI. Both were turned on by hand first; keep them in
+            # code so a new or replaced table gets them too.
+            point_in_time_recovery_specification=dynamodb.PointInTimeRecoverySpecification(
+                point_in_time_recovery_enabled=True, recovery_period_in_days=35),
+            deletion_protection=True,
             removal_policy=RemovalPolicy.RETAIN,
         )
 

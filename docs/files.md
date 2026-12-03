@@ -478,7 +478,7 @@ It tags everything `project=recipe-book`.
 
 ### `infra/recipe_stack.py`
 **What:** The whole application stack:
-- **DynamoDB table** (on-demand, TTL, `gsi1`, **RETAIN**);
+- **DynamoDB table** (on-demand, TTL, `gsi1`, **RETAIN**, 35 days of point-in-time recovery, deletion protection);
 - **private S3 bucket** for the site;
 - **CloudFront security-headers policy** (CSP and friends);
 - optional **custom domain**: an imported certificate, the canonical-host CloudFront Function, and Route 53 A/AAAA aliases;
@@ -503,6 +503,7 @@ It tags everything `project=recipe-book`.
 - **15-second Lambda timeout**, up from 10, because a save can now wait on the content check (at most about 6 seconds when it's slow).
 - **`PRICE_CLASS_100`** (North America and Europe edge locations) is the cheapest class and fits the audience.
 - **RETAIN only on data**: the table, the user pool and the mail bucket. Everything else can be rebuilt, so it's deleted with the stack.
+- **Backups and deletion protection on the table are in code**, though both were first switched on in the console. Settings that live only in the console are lost when the table is replaced or a second copy (beta) is made. Restoring is in operations.md, "Restoring the table".
 - **The domain is optional.** Without `context.domain`, the stack still deploys using the CloudFront address. That's useful for testing and was how the site first launched.
 - **Support mail is optional too**, and needs the domain. CloudFormation can create a receipt rule set but not make it the active one, so an `AwsCustomResource` calls `SetActiveReceiptRuleSet` (and deactivates it on delete). The forwarding address isn't in the stack at all; see `forwarder.py`.
 
@@ -540,8 +541,9 @@ It tags everything `project=recipe-book`.
 **Why:** Pinned versions mean the pipeline builds with exactly what was tested locally. The CLI is a Node package, separate from the Python library. `npm ci` installs exactly what the lock file says.
 
 ### `infra/tests/test_recipe_stack.py`
-**What:** Synthesizes the app stack and checks five things:
+**What:** Synthesizes the app stack and checks six things:
 - the table and user pool are retained;
+- the table keeps 35 days of point-in-time backups and can't be deleted by accident (deletion protection);
 - the table has exactly the two indexes the API queries (`gsi1`, `byAuthor`); CloudFormation can only add one index per deploy, so this flags changes that would add two at once;
 - without a domain, the site uses the CloudFront address;
 - with a domain, both names, the certificate, the redirect function, the DNS records and CORS are set up correctly;
