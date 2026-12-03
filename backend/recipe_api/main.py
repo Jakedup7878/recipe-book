@@ -19,8 +19,9 @@ Single-table layout (pk / sk):
 Indexes: gsi1 (gsi1pk, gsi1sk) holds the feeds; byAuthor (authorId, createdAt)
 finds everything one account wrote (recipes, and comments, which are skipped).
 
-Text is checked before it's saved (moderation.py): public recipes and display names
-against every content rule and for web links, everything else for crime only.
+Text is checked before it's saved (moderation.py): public recipes, comments on them and
+display names against every content rule and for web links; family names for crime and
+web links; everything else (family recipes, drafts, their comments) for crime only.
 """
 
 import datetime
@@ -853,9 +854,12 @@ def add_comment(id: str, comment_in: CommentIn, profile: Commenter):
     for comment in recent["Items"]:
         if comment["authorId"] == profile["userId"] and " ".join(comment["text"].split()).casefold() == tidy:
             return with_current_names([comment])[0]
+    # A comment follows its recipe's rules: anyone can read those on a public recipe, signed in or not.
     if recipe["visibility"] == "public":
         refuse_links([comment_in.text], "A comment on a public recipe", "Remove it and post again.")
-    screen([comment_in.text], "private", "This comment can't be posted")
+        screen([comment_in.text], "public", "This comment can't be posted", "Edit it and post again.")
+    else:
+        screen([comment_in.text], "private", "This comment can't be posted")
     comment_id = f"{now_ms():013d}{uuid.uuid4().hex[:8]}"
     item = {
         "pk": recipe["pk"],
@@ -960,6 +964,13 @@ def lookup_invite(invite_code):
     return code, invite["familyId"]
 
 
+def screen_family_name(name):
+    """Family names are seen by members and by anyone holding the invite code (the join page
+    shows it), so they get the family-level check, and no links: a link there is a lure."""
+    refuse_links([name], "A family name", "Choose another name.")
+    screen([name], "private", "That family name isn't allowed")
+
+
 def my_families_view(profile):
     families = [family_view(family_id, profile["userId"]) for family_id in family_ids(profile)]
     return {"families": sorted(families, key=lambda f: (f["name"].lower(), f["familyId"]))}
@@ -968,6 +979,7 @@ def my_families_view(profile):
 @app.post("/families", response_model=Family, status_code=201, tags=["families"])
 def create_family(family_in: FamilyCreate, profile: Writer):
     check_room_for_another_family(profile)
+    screen_family_name(family_in.name)
     family_id, code, created = uuid.uuid4().hex, new_invite_code(), now_iso()
     transact([
         {"Put": {"TableName": TABLE.name, "ConditionExpression": "attribute_not_exists(pk)", "Item": {
@@ -1021,6 +1033,7 @@ def join_family(join: FamilyJoin, profile: Writer):
          summary="Rename a family (owner only)")
 def rename_family(familyId: str, rename: FamilyRename, profile: Writer):
     family = require_family(profile, familyId, owner_only=True)
+    screen_family_name(rename.name)
     TABLE.update_item(Key={"pk": family["pk"], "sk": "META"}, UpdateExpression="SET #n = :n",
                       ExpressionAttributeNames={"#n": "name"}, ExpressionAttributeValues={":n": rename.name})
     return family_view(familyId, profile["userId"])
@@ -1065,31 +1078,38 @@ def leave_family(familyId: str, profile: Writer):
           summary="Replace the invite code (owner only; the old code stops working)")
 def rotate_invite_code(familyId: str, profile: Writer):
     family = require_family(profile, familyId, owner_only=True)
-    code = new_invite_code()
-    transact([
-        {"Delete": {"TableName": TABLE.name, "Key": {"pk": f"INVITE#{family['inviteCode']}", "sk": "META"}}},
-        {"Put": {"TableName": TABLE.name, "ConditionExpression": "attribute_not_exists(pk)", "Item": {
-            "pk": f"INVITE#{code}", "sk": "META", "familyId": familyId}}},
-        {"Update": {"TableName": TABLE.name, "Key": {"pk": family["pk"], "sk": "META"},
-                    "UpdateExpression": "SET inviteCode = :c", "ExpressionAttributeValues": {":c": code}}},
-    ], "Could not create a new code. Try again.")
+    transact(replace_invite_code(family), "Could not create a new code. Try again.")
     return family_view(familyId, profile["userId"])
 
 
 @app.delete("/families/{familyId}/members/{userId}", response_model=Family, tags=["families"],
-            summary="Remove a member (owner only)")
+            summary="Remove a member (owner only; the invite code is replaced so they can't rejoin with it)")
 def remove_member(familyId: str, userId: str, profile: Writer):
     family = require_family(profile, familyId, owner_only=True)
     if userId == profile["userId"]:
         raise ApiError(400, "Use 'leave family' to remove yourself.")
     # The removed account may not have been upgraded from a single familyId yet.
     upgrade_profile_by_id(userId)
+    # One transaction: the member leaves and the code they know stops working together, or neither happens.
     transact([
         {"Delete": {"TableName": TABLE.name, "Key": {"pk": family["pk"], "sk": f"MEMBER#{userId}"},
                     "ConditionExpression": "attribute_exists(pk)"}},
         remove_family_from_profile(userId, familyId),
+        *replace_invite_code(family),
     ], "That account is not in your family.")
     return family_view(familyId, profile["userId"])
+
+
+def replace_invite_code(family):
+    """Transaction items that retire a family's invite code and give it a new one."""
+    code = new_invite_code()
+    return [
+        {"Delete": {"TableName": TABLE.name, "Key": {"pk": f"INVITE#{family['inviteCode']}", "sk": "META"}}},
+        {"Put": {"TableName": TABLE.name, "ConditionExpression": "attribute_not_exists(pk)", "Item": {
+            "pk": f"INVITE#{code}", "sk": "META", "familyId": family["familyId"]}}},
+        {"Update": {"TableName": TABLE.name, "Key": {"pk": family["pk"], "sk": "META"},
+                    "UpdateExpression": "SET inviteCode = :c", "ExpressionAttributeValues": {":c": code}}},
+    ]
 
 
 def upgrade_profile_by_id(user_id):

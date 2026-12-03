@@ -2,6 +2,25 @@
 
 Notable changes to Recipe Book. Newest first.
 
+## 2026-12-03: Security review fixes
+
+### Why
+
+- **A security review found two gaps.** A member the owner removed could rejoin straight away with the invite code they already had. Comments on public recipes, which signed-out visitors can read, were only checked for crime, so insults or hate could appear there, and family names weren't checked at all.
+
+### What changed for members
+
+- **Removing a member replaces the family's invite code.** The old code and link stop working, so the removed member can't rejoin with them. The owner sees the new code straight away, and the Remove dialog says so.
+- **Comments on public recipes follow the public recipe rules**: every content filter, plus no web links (unchanged). Comments on family recipes are still checked for crime only. If the check is down, a public comment is refused for now (503, "try again") instead of being posted unchecked.
+- **Family names are checked** for content that encourages crime and can't contain web links, when a family is created or renamed.
+- **Privacy Policy and Terms of Service** (both effective December 3, 2026) describe the new checks.
+
+### How it works
+
+- `remove_member` in `backend/recipe_api/main.py` adds the invite-code replacement (`replace_invite_code`, shared with "Make a new code") to the same DynamoDB transaction that removes the member, so both happen or neither does.
+- `add_comment` screens at the `"public"` level on public recipes. `screen_family_name` runs on create and rename.
+- Tests: `test_removing_a_member_replaces_the_invite_code`, `test_family_names_are_checked_for_crime_and_links`, `test_comments_follow_the_rules_of_the_recipe_they_are_on`, `test_when_the_check_is_down_public_comments_wait`.
+
 ## 2026-11-30: Cookbook styles
 
 ### Why

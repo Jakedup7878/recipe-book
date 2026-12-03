@@ -204,7 +204,7 @@ Only this folder is packaged into the Lambda function.
 - **Profiles**: `get_or_create_profile()` creates a profile on first use, with the display name taken from the sign-up `name` claim. It also upgrades old single-family profiles.
 - **Recipes**: create, list feeds, **my recipes** (`GET /me/recipes`), get, update, **share** (`PUT /recipes/{id}/sharing`: public, or a set of your families), delete; with visibility and family checks. A recipe can be saved as a **draft** (`visibility: "draft"`), which only its author sees.
 - **Comments**: list, add, delete.
-- **Families**: create, list mine, invite preview, join, rename, family recipes, leave, rotate the invite code, remove a member.
+- **Families**: create, list mine, invite preview, join, rename, family recipes, leave, rotate the invite code, remove a member (which also rotates the invite code).
 - **Public routes** for signed-out visitors.
 - `handler = Mangum(app)`: the Lambda entry point.
 

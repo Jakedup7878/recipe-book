@@ -1087,7 +1087,8 @@ async function familyDetailView(familyId) {
         onclick: async () => {
           if (!await confirmDialog({
             title: `Remove ${member.displayName} from ${family.name}?`,
-            message: "They'll stop seeing this family's recipes. You can invite them back with the invite link.",
+            message: "They'll stop seeing this family's recipes. The invite code and link are replaced, so they can't " +
+                     "rejoin with the old one. Share the new link with anyone you still want to invite.",
             confirmLabel: "Remove", tone: "danger",
           })) return;
           await api(`/families/${familyId}/members/${member.userId}`, { method: "DELETE" });

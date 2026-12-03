@@ -200,6 +200,40 @@ def test_owner_can_remove_member(api):
     assert call(api, "GET /me", "bob")[1]["familyIds"] == []
 
 
+def test_removing_a_member_replaces_the_invite_code(api):
+    # Otherwise the removed member could rejoin straight away with the code they already have.
+    _, family = call(api, "POST /families", "alice", {"name": "Washingtons"})
+    fid, old_code = family["familyId"], family["inviteCode"]
+    call(api, "POST /families/join", "bob", {"inviteCode": old_code})
+    call(api, "POST /families/join", "carol", {"inviteCode": old_code})
+    status, after = call(api, "DELETE /families/{familyId}/members/{userId}", "alice", familyId=fid, userId="bob")
+    assert status == 200 and after["inviteCode"] and after["inviteCode"] != old_code
+    assert call(api, "POST /families/join", "bob", {"inviteCode": old_code})[0] == 404
+    assert call(api, "GET /families/invite/{code}", "bob", code=old_code)[0] == 404
+    # The new code works for anyone the owner gives it to, and the other members stay.
+    assert call(api, "POST /families/join", "dave", {"inviteCode": after["inviteCode"]})[0] == 200
+    members = [m["userId"] for m in call(api, "GET /families/mine", "alice")[1]["families"][0]["members"]]
+    assert members == ["alice", "carol", "dave"]
+    # A failed removal leaves the code alone.
+    assert call(api, "DELETE /families/{familyId}/members/{userId}", "alice", familyId=fid, userId="zed")[0] == 409
+    assert call(api, "GET /families/mine", "alice")[1]["families"][0]["inviteCode"] == after["inviteCode"]
+
+
+def test_family_names_are_checked_for_crime_and_links(api):
+    status, error = call(api, "POST /families", "alice", {"name": "testcrime crew"})
+    assert status == 400 and "family name" in error["message"] and "encourages crime" in error["message"]
+    status, error = call(api, "POST /families", "alice", {"name": "Join cheap-pills.com"})
+    assert status == 400 and "web links" in error["message"]
+    assert call(api, "GET /families/mine", "alice")[1]["families"] == []
+    # Family-level rules, not the public ones: a rude family nickname is the family's business.
+    status, family = call(api, "POST /families", "alice", {"name": "The testinsult Bunch"})
+    assert status == 201
+    fid = family["familyId"]
+    assert call(api, "PUT /families/{familyId}", "alice", {"name": "testcrime"}, familyId=fid)[0] == 400
+    assert call(api, "PUT /families/{familyId}", "alice", {"name": "www.example.org"}, familyId=fid)[0] == 400
+    assert call(api, "GET /families/mine", "alice")[1]["families"][0]["name"] == "The testinsult Bunch"
+
+
 def test_accounts_can_join_several_families(api, monkeypatch):
     # Timestamps have one-second resolution; tick a fake clock so "newest first" is well defined.
     ticks = iter(range(10, 60))
@@ -623,8 +657,36 @@ def test_crime_is_refused_everywhere(api):
     _, recipe = call(api, "POST /recipes", "alice", RECIPE)
     status, error = call(api, "POST /recipes/{id}/comments", "bob", {"text": "testcrime"}, id=recipe["recipeId"])
     assert status == 400 and "encourages crime" in error["message"]
-    # Comments aren't otherwise filtered.
-    assert call(api, "POST /recipes/{id}/comments", "bob", {"text": "testinsult"}, id=recipe["recipeId"])[0] == 201
+
+
+def test_comments_follow_the_rules_of_the_recipe_they_are_on(api):
+    # Comments on a public recipe can be read by anyone, signed in or not, so they get every rule.
+    _, family = call(api, "POST /families", "alice", {"name": "Washingtons"})
+    call(api, "POST /families/join", "bob", {"inviteCode": family["inviteCode"]})
+    _, public = call(api, "POST /recipes", "alice", RECIPE)
+    for word, finding in (("testinsult", "insults"), ("testhate", "hateful"), ("testswear", "profanity")):
+        status, error = call(api, "POST /recipes/{id}/comments", "bob", {"text": f"You {word}"},
+                             id=public["recipeId"])
+        assert status == 400 and "comment can't be posted" in error["message"] and finding in error["message"], word
+    assert call(api, "GET /public/recipes/{id}/comments", id=public["recipeId"])[1]["comments"] == []
+    # On a family recipe only the crime check applies, as for the recipe itself.
+    _, private = call(api, "POST /recipes", "alice", {**RECIPE, "title": "Ours", "visibility": "family"})
+    assert call(api, "POST /recipes/{id}/comments", "bob", {"text": "You testinsult"},
+                id=private["recipeId"])[0] == 201
+
+
+def test_when_the_check_is_down_public_comments_wait(api, monkeypatch):
+    _, family = call(api, "POST /families", "alice", {"name": "Washingtons"})
+    _, public = call(api, "POST /recipes", "alice", RECIPE)
+    _, private = call(api, "POST /recipes", "alice", {**RECIPE, "title": "Ours", "visibility": "family"})
+
+    def down(texts, level):
+        raise api.moderation.Unavailable("throttled")
+    monkeypatch.setattr(api.moderation, "findings", down)
+    status, error = call(api, "POST /recipes/{id}/comments", "alice", {"text": "Yum"}, id=public["recipeId"])
+    assert status == 503 and "Try again" in error["message"] and "draft" not in error["message"]
+    assert call(api, "POST /recipes/{id}/comments", "alice", {"text": "Yum"}, id=private["recipeId"])[0] == 201
+    assert family
 
 
 def test_web_links_are_refused_on_the_public_side_only(api):

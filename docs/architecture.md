@@ -142,9 +142,9 @@ Design notes:
 | Read a draft | Only its author. Anyone else gets 404, and it's in no feed. |
 | Create a recipe | Any signed-in account. A family recipe must be shared with families you're in (naming them is optional when you're in exactly one). A draft needs only a title; anything shared needs ingredients and steps. Its text must pass the content rules for where it will be shown. A recipe identical to one you already have is refused (409, pointing at it). |
 | Edit, delete, or share a recipe (Share to Public / Share to Family) | Its author. Sharing can add only families the author is in now; families they've left can be kept or removed. |
-| Comment | Anyone who can see the recipe. Nobody comments on a draft. No crime, and no web links on public recipes. |
+| Comment | Anyone who can see the recipe. Nobody comments on a draft. On a public recipe it must pass every content rule and have no web links; on a family recipe, no crime. |
 | Delete a comment | The comment's author, or the recipe's author |
-| Rename a family, make a new invite code, remove a member | The family owner |
+| Rename a family, make a new invite code, remove a member | The family owner. Removing a member also replaces the invite code in the same transaction, so they can't rejoin with the code they had. Family names are checked for crime and web links. |
 | Leave a family | Any member. Ownership passes to the longest-standing member, and the last one out deletes the family. |
 | See a family's invite code | The owner only (the API returns `null` to everyone else) |
 
@@ -165,7 +165,9 @@ Design notes:
   - There's no shell, `eval` or `pickle` in the code that runs in AWS.
 - **Content rules** (`backend/recipe_api/moderation.py`, one Amazon Bedrock guardrail):
   - **Public recipes and display names** must pass every filter: hate, insults, sexual content, violence, crime ("misconduct"), and AWS's profanity list. They also can't contain web links, which are found in code. This applies when a recipe is published, edited while public or moved to Public, and when someone signs up or renames themselves.
-  - **Family recipes, drafts and all comments** are checked for crime only. Comments on public recipes also can't contain links.
+  - **Comments on public recipes** get the same rules as public recipes (every filter, no links), because signed-out visitors can read them.
+  - **Family names** are checked for crime and can't contain links (the join page shows the name to anyone with the code).
+  - **Family recipes, drafts and comments on family recipes** are checked for crime only.
   - **One guardrail call per save**: the two levels differ only in which of its findings count.
   - **If the check fails**, public text is refused for now (503, "try again in a minute") and private text is saved unchecked, so an outage can't put unchecked text in public or stop family use. Both cases are logged.
   - **Refusals are logged by rule only, never with the text.** A sign-up name that breaks the rules becomes "Home cook".
