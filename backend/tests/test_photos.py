@@ -266,3 +266,55 @@ def test_moderation_reads_step_text(api):
     status, error = save(api, "alice", steps=[{"text": "testswear", "photoId": p}])
     assert status == 400 and "profanity" in error["message"]
     assert "recipeId" not in photo_item(api, "alice", p)  # the refused save attached nothing
+
+
+def tags_of(pid, user="alice", size="full"):
+    key = photos.photo_key(user, pid, size)
+    return photos.S3.get_object_tagging(Bucket=photos.MEDIA_BUCKET, Key=key)["TagSet"]
+
+
+def test_a_refused_save_leaves_no_photo_stuck_to_it(api):
+    first = ready_photo(api, "alice")
+    second = upload(api, "alice", "pending", objects=False)
+    assert save(api, "alice", steps=[{"text": "a", "photoId": first}, {"text": "b", "photoId": second}])[0] == 409
+    # Nothing was attached, so the first photo is as it was.
+    assert "recipeId" not in photo_item(api, "alice", first) and tags_of(first) != []
+    for size in ("full", "thumb"):
+        photos.S3.put_object(Bucket=photos.MEDIA_BUCKET, Key=photos.photo_key("alice", second, size), Body=b"x",
+                             Tagging="state=unattached")
+    status, recipe = save(api, "alice", steps=[{"text": "a", "photoId": first}, {"text": "b", "photoId": second}])
+    assert status == 201 and [s["photo"]["photoId"] for s in recipe["steps"]] == [first, second]
+
+
+def test_a_failed_write_puts_attached_photos_back(api, monkeypatch):
+    p = ready_photo(api, "alice")
+
+    def fail(*args, **kwargs):
+        raise api.ApiError(409, "This recipe changed while you were saving it. Try again.")
+
+    monkeypatch.setattr(api, "save_recipe", fail)
+    assert save(api, "alice", coverPhotoId=p)[0] == 409
+    monkeypatch.undo()
+    item = photo_item(api, "alice", p)
+    assert "recipeId" not in item and abs(int(item["expiresAt"]) - (time.time() + 172800)) <= 5
+    assert tags_of(p) != [] and tags_of(p, size="thumb") != []
+    assert save(api, "alice", coverPhotoId=p)[0] == 201  # a retry (new recipe ID) can use it
+
+
+def test_a_photo_item_that_vanished_leaves_its_files_tagged(api):
+    p = ready_photo(api, "alice")
+    api.TABLE.delete_item(Key=photos.photo_item_key("alice", p))
+    try:
+        photos.attach(api.TABLE, "alice", p, "r1")
+        raise AssertionError("expected NotAvailable")
+    except photos.NotAvailable:
+        pass
+    assert tags_of(p) != [] and tags_of(p, size="thumb") != []
+
+
+def test_a_photo_past_its_expiry_is_refused_with_a_clear_message(api):
+    p = ready_photo(api, "alice")
+    api.TABLE.update_item(Key=photos.photo_item_key("alice", p), UpdateExpression="SET expiresAt = :e",
+                          ExpressionAttributeValues={":e": int(time.time()) - 10})
+    status, error = save(api, "alice", coverPhotoId=p)
+    assert status == 400 and "expired" in error["message"] and "Add it again" in error["message"]

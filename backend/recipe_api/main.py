@@ -747,13 +747,18 @@ def written_content(recipe_in: RecipeIn):
 def attach_photos(item, previous, profile):
     """Checks the photos this save newly uses, then attaches them to the recipe: each must be the
     caller's own, not rejected, not on another recipe, and fully uploaded. Photos the recipe
-    already had are left alone. If the save itself then fails, they stay attached to this
-    recipe ID, which is harmless: saving again reattaches them."""
+    already had are left alone. Returns the photos this call attached, so the caller can
+    `detach_photos` them if the save then fails.
+
+    Everything is checked before anything is attached, and if attaching itself fails part-way
+    the ones already attached are put back, so no failure leaves a photo stuck to a recipe
+    that was never saved."""
     owned = set(photos.recipe_photo_ids(previous)) if previous else set()
     new = [photo_id for photo_id in photos.recipe_photo_ids(item) if photo_id not in owned]
     if not new:
-        return
-    found = {p["photoId"]: p for p in batch_get([photos.photo_item_key(profile["userId"], i) for i in new])}
+        return []
+    user_id = profile["userId"]
+    found = {p["photoId"]: p for p in batch_get([photos.photo_item_key(user_id, i) for i in new])}
     for photo_id in new:
         photo = found.get(photo_id)
         if not photo:
@@ -762,13 +767,34 @@ def attach_photos(item, previous, profile):
             raise ApiError(400, "One of the photos didn't pass the photo check. Remove it, or choose another.")
         if photo.get("recipeId", item["recipeId"]) != item["recipeId"]:
             raise ApiError(400, "One of the photos is already used in another recipe.")
-    for photo_id in new:
-        try:
-            photos.attach(TABLE, profile["userId"], photo_id, item["recipeId"])
-        except photos.StillUploading:
+        # DynamoDB deletes expired items late, but the bucket has already removed the files.
+        if int(photo.get("expiresAt", time.time() + 1)) < time.time():
+            raise ApiError(400, "One of the photos expired before it was saved. Add it again.")
+    if not all(photos.uploaded(user_id, photo_id) for photo_id in new):
+        raise ApiError(409, "A photo is still uploading. Wait for it to finish, then save.")
+    attached = []
+    try:
+        for photo_id in new:
+            attached.append(photo_id)  # before the call: a failure inside it may have half-attached it
+            photos.attach(TABLE, user_id, photo_id, item["recipeId"])
+    except Exception as error:
+        detach_photos(user_id, attached, item["recipeId"])
+        if isinstance(error, photos.StillUploading):
             raise ApiError(409, "A photo is still uploading. Wait for it to finish, then save.")
-        except photos.NotAvailable:
+        if isinstance(error, photos.NotAvailable):
             raise ApiError(400, "One of the photos is already used in another recipe.")
+        raise
+    return attached
+
+
+def detach_photos(user_id, photo_ids, recipe_id):
+    """Puts photos back to unattached after a save failed. Best effort and logged, so the
+    original error is still the one the caller sees."""
+    for photo_id in photo_ids:
+        try:
+            photos.detach(TABLE, user_id, photo_id, recipe_id)
+        except ClientError:
+            LOG.exception("Could not detach photo %s", photo_id)
 
 
 def delete_photos(user_id, photo_ids):
@@ -878,14 +904,17 @@ def create_recipe(recipe_in: RecipeIn, profile: Writer):
         "updatedAt": created,
     }, recipe_in.visibility, families)
     screen_recipe(item)
-    attach_photos(item, None, profile)
+    attached = attach_photos(item, None, profile)
     try:
         save_recipe(item, set(), {"ConditionExpression": "attribute_not_exists(pk)"})
-    except ApiError as error:
-        if error.status != 409 or not submission:
-            raise
-        # Two copies of one submission arrived at the same moment, and the other one saved it.
-        return resubmitted(load_recipe(recipe_id), written, recipe_in.visibility, profile)
+    except Exception as error:
+        if isinstance(error, ApiError) and error.status == 409 and submission:
+            # Two copies of one submission arrived at the same moment, and the other one saved it
+            # (under the same recipe ID, so the photos are rightly attached).
+            return resubmitted(load_recipe(recipe_id), written, recipe_in.visibility, profile)
+        # Nothing was saved, and a retry gets a new recipe ID: free the photos for it.
+        detach_photos(profile["userId"], attached, recipe_id)
+        raise
     return present([item], profile)[0]
 
 
@@ -945,9 +974,15 @@ def update_recipe(id: str, recipe_in: RecipeIn, profile: Writer):
 def save_edit(item, recipe, profile):
     """Checks and saves a change to an existing recipe, only if its author is still the one saving."""
     screen_recipe(item)
-    attach_photos(item, recipe, profile)
-    save_recipe(item, recipe_family_ids(recipe), {"ConditionExpression": "authorId = :a",
-                                                  "ExpressionAttributeValues": {":a": profile["userId"]}})
+    attached = attach_photos(item, recipe, profile)
+    try:
+        save_recipe(item, recipe_family_ids(recipe), {"ConditionExpression": "authorId = :a",
+                                                      "ExpressionAttributeValues": {":a": profile["userId"]}})
+    except Exception:
+        # The edit wasn't saved, so photos it newly used must not stay stuck to this recipe
+        # (the person may drop them before trying again, and then nothing would ever delete them).
+        detach_photos(profile["userId"], attached, item["recipeId"])
+        raise
     # Only now that the new version is saved are the photos it dropped safe to delete.
     kept = set(photos.recipe_photo_ids(item))
     delete_photos(profile["userId"], [p for p in photos.recipe_photo_ids(recipe) if p not in kept])
