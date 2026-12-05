@@ -329,6 +329,11 @@ def is_conditional_failure(error):
     return error.response["Error"]["Code"] in ("ConditionalCheckFailedException", "TransactionCanceledException")
 
 
+def tidy(value):
+    """Text ignoring case and spacing, for telling whether two things say the same."""
+    return " ".join(str(value).split()).casefold()
+
+
 def with_current_names(items):
     """Replace each item's stored authorName with the author's current display name.
 
@@ -461,17 +466,12 @@ def update_me(update: ProfileUpdate, profile: Writer):
     if update.displayName != profile["displayName"]:
         refuse_links([update.displayName], "A display name", "Choose another name.")
         screen([update.displayName], "public", "That display name isn't allowed", "Choose another name.")
-    TABLE.update_item(
-        Key={"pk": profile["pk"], "sk": "PROFILE"},
-        UpdateExpression="SET displayName = :n",
-        ExpressionAttributeValues={":n": update.displayName},
-    )
-    for family_id in family_ids(profile):
-        TABLE.update_item(
-            Key={"pk": f"FAMILY#{family_id}", "sk": f"MEMBER#{profile['userId']}"},
-            UpdateExpression="SET displayName = :n",
-            ExpressionAttributeValues={":n": update.displayName},
-        )
+    # The name is stored on the profile and copied onto each family membership.
+    keys = [{"pk": profile["pk"], "sk": "PROFILE"},
+            *({"pk": f"FAMILY#{f}", "sk": f"MEMBER#{profile['userId']}"} for f in family_ids(profile))]
+    for key in keys:
+        TABLE.update_item(Key=key, UpdateExpression="SET displayName = :n",
+                          ExpressionAttributeValues={":n": update.displayName})
     return {**profile, "displayName": update.displayName}
 
 
@@ -630,8 +630,6 @@ def screen_recipe(item):
 
 def content_key(recipe):
     """What a person wrote, ignoring case and spacing. Recipes with equal keys are the same recipe."""
-    def tidy(value):
-        return " ".join(str(value).split()).casefold()
     return (tidy(recipe.get("title", "")), tidy(recipe.get("description", "")),
             tuple(map(tidy, recipe.get("ingredients", []))), tuple(map(tidy, recipe.get("steps", []))))
 
@@ -793,6 +791,11 @@ def update_recipe(id: str, recipe_in: RecipeIn, profile: Writer):
         "authorName": profile["displayName"],
         "updatedAt": now_iso(),
     }, recipe_in.visibility, families, previous=recipe)
+    return save_edit(item, recipe, profile)
+
+
+def save_edit(item, recipe, profile):
+    """Checks and saves a change to an existing recipe, only if its author is still the one saving."""
     screen_recipe(item)
     save_recipe(item, recipe_family_ids(recipe), {"ConditionExpression": "authorId = :a",
                                                   "ExpressionAttributeValues": {":a": profile["userId"]}})
@@ -807,11 +810,7 @@ def share_recipe(id: str, sharing: Sharing, profile: Writer):
     # Sharing a draft either way is how it's published, once it has ingredients and steps.
     recipe = own_recipe(id, profile, "share")
     families = chosen_families(sharing.visibility, sharing.familyIds, profile, recipe)
-    item = with_sharing(recipe, sharing.visibility, families, previous=recipe)
-    screen_recipe(item)
-    save_recipe(item, recipe_family_ids(recipe), {"ConditionExpression": "authorId = :a",
-                                                  "ExpressionAttributeValues": {":a": profile["userId"]}})
-    return present([item], profile)[0]
+    return save_edit(with_sharing(recipe, sharing.visibility, families, previous=recipe), recipe, profile)
 
 
 @app.delete("/recipes/{id}", status_code=204, response_class=Response, tags=["recipes"])
@@ -850,9 +849,8 @@ def add_comment(id: str, comment_in: CommentIn, profile: Commenter):
     # the recipe's newest comments.
     since = f"COMMENT#{now_ms() - DUPLICATE_COMMENT_SECONDS * 1000:013d}"
     recent = TABLE.query(KeyConditionExpression=Key("pk").eq(recipe["pk"]) & Key("sk").between(since, "COMMENT#~"))
-    tidy = " ".join(comment_in.text.split()).casefold()
     for comment in recent["Items"]:
-        if comment["authorId"] == profile["userId"] and " ".join(comment["text"].split()).casefold() == tidy:
+        if comment["authorId"] == profile["userId"] and tidy(comment["text"]) == tidy(comment_in.text):
             return with_current_names([comment])[0]
     # A comment follows its recipe's rules: anyone can read those on a public recipe, signed in or not.
     if recipe["visibility"] == "public":
@@ -894,16 +892,28 @@ def new_invite_code():
     return "".join(secrets.choice(INVITE_ALPHABET) for _ in range(8))
 
 
-def family_view(family_id, user_id):
+def load_family(family_id, missing="Family not found."):
     family = TABLE.get_item(Key={"pk": f"FAMILY#{family_id}", "sk": "META"}).get("Item")
     if not family:
-        raise ApiError(404, "Family not found.")
-    members = TABLE.query(
-        KeyConditionExpression=Key("pk").eq(f"FAMILY#{family_id}") & Key("sk").begins_with("MEMBER#"),
-    )["Items"]
+        raise ApiError(404, missing)
+    return family
+
+
+def query_members(family_id, **options):
+    return TABLE.query(KeyConditionExpression=Key("pk").eq(f"FAMILY#{family_id}") & Key("sk").begins_with("MEMBER#"),
+                       **options)
+
+
+def family_members(family_id):
+    """The family's MEMBER items, longest-standing first."""
+    return sorted(query_members(family_id)["Items"], key=lambda m: m["joinedAt"])
+
+
+def family_view(family_id, user_id):
+    family = load_family(family_id)
     return {
         **family,
-        "members": sorted(members, key=lambda m: m["joinedAt"]),
+        "members": family_members(family_id),
         "inviteCode": family["inviteCode"] if family["ownerId"] == user_id else None,
     }
 
@@ -948,9 +958,7 @@ def check_room_for_another_family(profile):
 def require_family(profile, family_id, owner_only=False):
     if family_id not in family_ids(profile):
         raise ApiError(404, "You are not in that family.")
-    family = TABLE.get_item(Key={"pk": f"FAMILY#{family_id}", "sk": "META"}).get("Item")
-    if not family:
-        raise ApiError(404, "Family not found.")
+    family = load_family(family_id)
     if owner_only and family["ownerId"] != profile["userId"]:
         raise ApiError(403, "Only the family owner can do that.")
     return family
@@ -1002,14 +1010,9 @@ def my_families(profile: Reader):
          summary="Which family an invite code is for, so a join link can say what you're joining")
 def preview_invite(code: str, profile: Reader):
     _, family_id = lookup_invite(code)
-    family = TABLE.get_item(Key={"pk": f"FAMILY#{family_id}", "sk": "META"}).get("Item")
-    if not family:
-        raise ApiError(404, "That invite code is not valid.")
-    members = TABLE.query(
-        KeyConditionExpression=Key("pk").eq(f"FAMILY#{family_id}") & Key("sk").begins_with("MEMBER#"),
-        Select="COUNT",
-    )["Count"]
-    return {"familyId": family_id, "name": family["name"], "memberCount": members,
+    family = load_family(family_id, missing="That invite code is not valid.")
+    return {"familyId": family_id, "name": family["name"],
+            "memberCount": query_members(family_id, Select="COUNT")["Count"],
             "alreadyMember": family_id in family_ids(profile)}
 
 
@@ -1051,10 +1054,7 @@ def family_recipes(familyId: str, profile: Reader):
 def leave_family(familyId: str, profile: Writer):
     family = require_family(profile, familyId)
     user_id = profile["userId"]
-    members = TABLE.query(
-        KeyConditionExpression=Key("pk").eq(f"FAMILY#{familyId}") & Key("sk").begins_with("MEMBER#"),
-    )["Items"]
-    others = sorted((m for m in members if m["userId"] != user_id), key=lambda m: m["joinedAt"])
+    others = [m for m in family_members(familyId) if m["userId"] != user_id]  # oldest first
     items = [
         {"Delete": {"TableName": TABLE.name, "Key": {"pk": f"FAMILY#{familyId}", "sk": f"MEMBER#{user_id}"}}},
         remove_family_from_profile(user_id, familyId),
