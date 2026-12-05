@@ -90,6 +90,71 @@ def test_content_guardrail_stays_in_the_region_and_only_the_api_uses_it():
                            "Resource": {"Fn::GetAtt": [logical_id, "GuardrailArn"]}}]
 
 
+def media_bucket(t=None):
+    buckets = (t or template()).find_resources("AWS::S3::Bucket")
+    ((logical_id, bucket),) = [(k, b) for k, b in buckets.items() if k.startswith("MediaBucket")]
+    return logical_id, bucket
+
+
+def test_media_bucket_is_private_retained_and_ssl_only():
+    t = template()
+    logical_id, bucket = media_bucket(t)
+    assert bucket["DeletionPolicy"] == "Retain" and bucket["UpdateReplacePolicy"] == "Retain"
+    block = bucket["Properties"]["PublicAccessBlockConfiguration"]
+    assert all(block[k] for k in ("BlockPublicAcls", "BlockPublicPolicy", "IgnorePublicAcls",
+                                  "RestrictPublicBuckets"))
+    # Photos are user data: no auto-delete helper (it would tag the bucket), and S3 encrypts them.
+    assert "aws-cdk:auto-delete-objects" not in str(bucket["Properties"].get("Tags"))
+    assert bucket["Properties"]["BucketEncryption"]["ServerSideEncryptionConfiguration"] == [
+        {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]
+    # enforce_ssl puts a Deny on aws:SecureTransport=false in the bucket's policy.
+    (policy,) = [p for p in t.find_resources("AWS::S3::BucketPolicy").values()
+                 if p["Properties"]["Bucket"] == {"Ref": logical_id}]
+    (deny,) = [s for s in policy["Properties"]["PolicyDocument"]["Statement"]
+               if s["Effect"] == "Deny" and s.get("Condition") == {"Bool": {"aws:SecureTransport": "false"}}]
+    assert deny["Principal"] == {"AWS": "*"} and deny["Action"] == "s3:*"
+
+
+def test_media_bucket_expires_unattached_uploads_after_two_days():
+    (rule,) = media_bucket()[1]["Properties"]["LifecycleConfiguration"]["Rules"]
+    assert rule["ExpirationInDays"] == 2
+    assert rule["TagFilters"] == [{"Key": "state", "Value": "unattached"}]
+
+
+def test_media_bucket_cors_allows_only_the_site():
+    (cors,) = media_bucket(template(DOMAIN))[1]["Properties"]["CorsConfiguration"]["CorsRules"]
+    assert cors["AllowedOrigins"] == ["https://example.com"]
+    assert sorted(cors["AllowedMethods"]) == ["GET", "POST"]
+
+
+def test_csp_allows_photos_from_the_media_bucket():
+    t = template()
+    logical_id, _ = media_bucket(t)
+    (policy,) = t.find_resources("AWS::CloudFront::ResponseHeadersPolicy").values()
+    csp = policy["Properties"]["ResponseHeadersPolicyConfig"]["SecurityHeadersConfig"][
+        "ContentSecurityPolicy"]["ContentSecurityPolicy"]
+    host = {"Fn::GetAtt": [logical_id, "RegionalDomainName"]}
+    # The policy is an Fn::Join; swap the bucket's host for a marker so the directives can be read.
+    text = "".join(p if isinstance(p, str) else "<HOST>" if p == host else "<?>" for p in csp["Fn::Join"][1])
+    # Uploads (connect-src) and display (img-src) both use the bucket's regional host.
+    for directive in ("img-src", "connect-src"):
+        section = next(s for s in text.split("; ") if s.startswith(directive))
+        assert "https://<HOST>" in section, directive
+
+
+def test_api_can_use_photo_objects_only_under_the_photos_prefix():
+    t = template()
+    logical_id, _ = media_bucket(t)
+    api = next(r for r in t.find_resources("AWS::Lambda::Function").values()
+               if r["Properties"].get("Handler") == "main.handler")["Properties"]
+    assert api["Environment"]["Variables"]["MEDIA_BUCKET"] == {"Ref": logical_id}
+    (statement,) = [s for p in t.find_resources("AWS::IAM::Policy").values()
+                    for s in p["Properties"]["PolicyDocument"]["Statement"] if "/photos/*" in str(s)]
+    assert sorted(statement["Action"]) == ["s3:DeleteObject", "s3:DeleteObjectTagging", "s3:GetObject",
+                                           "s3:PutObject", "s3:PutObjectTagging"]
+    assert statement["Resource"] == {"Fn::Join": ["", [{"Fn::GetAtt": [logical_id, "Arn"]}, "/photos/*"]]}
+
+
 def test_without_a_domain_the_site_uses_the_cloudfront_address():
     t = template()
     t.resource_count_is("AWS::Route53::RecordSet", 0)
@@ -163,8 +228,10 @@ def test_support_mail_is_stored_then_forwarded_and_the_rules_are_activated():
     activate = next(iter(t.find_resources("Custom::AWS").values()))["Properties"]
     assert "setActiveReceiptRuleSet" in str(activate["Create"]) and "setActiveReceiptRuleSet" in str(activate["Delete"])
 
+    # The mail bucket is the one with a lifecycle rule that isn't the media bucket's tag-filtered one.
     bucket = next(r for r in t.find_resources("AWS::S3::Bucket").values()
-                  if "LifecycleConfiguration" in r["Properties"])
+                  if "LifecycleConfiguration" in r["Properties"]
+                  and "TagFilters" not in r["Properties"]["LifecycleConfiguration"]["Rules"][0])
     assert bucket["DeletionPolicy"] == "Retain"
     assert bucket["Properties"]["LifecycleConfiguration"]["Rules"][0]["ExpirationInDays"] == 365
 

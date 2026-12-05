@@ -196,15 +196,31 @@ class RecipeBookStack(Stack):
             removal_policy=RemovalPolicy.DESTROY,
             auto_delete_objects=True,
         )
+        # ---- Recipe photos: a private bucket the browser reaches only with presigned URLs ----
+        # Photos are users' own pictures, so RETAINed with no auto-delete. A photo uploaded but
+        # never attached to a recipe is tagged state=unattached and expires after 2 days. The
+        # CORS rule is added below, once the site's host name is known.
+        media_bucket = s3.Bucket(
+            self, "MediaBucket",
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+            encryption=s3.BucketEncryption.S3_MANAGED,
+            enforce_ssl=True,
+            lifecycle_rules=[s3.LifecycleRule(expiration=Duration.days(2), tag_filters={"state": "unattached"})],
+            removal_policy=RemovalPolicy.RETAIN,
+        )
+        # Presigned URLs use the regional virtual-hosted address, which the page must be allowed
+        # to load images from and upload to.
+        media_origin = f"https://{media_bucket.bucket_regional_domain_name}"
         region = self.region
-        headers = cloudfront.ResponseHeadersPolicy(
+        headers =cloudfront.ResponseHeadersPolicy(
             self, "SecurityHeaders",
             security_headers_behavior=cloudfront.ResponseSecurityHeadersBehavior(
                 content_security_policy=cloudfront.ResponseHeadersContentSecurityPolicy(
                     content_security_policy=(
-                        "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+                        f"default-src 'self'; img-src 'self' data: {media_origin}; style-src 'self'; "
+                        "script-src 'self'; "
                         f"connect-src 'self' https://*.execute-api.{region}.amazonaws.com "
-                        f"https://cognito-idp.{region}.amazonaws.com; "
+                        f"https://cognito-idp.{region}.amazonaws.com {media_origin}; "
                         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
                     ),
                     override=True,
@@ -260,6 +276,16 @@ class RecipeBookStack(Stack):
         else:
             site_host = distribution.distribution_domain_name
         site_url = f"https://{site_host}/"
+        media_bucket.add_cors_rule(
+            allowed_methods=[s3.HttpMethods.GET, s3.HttpMethods.POST],
+            # The site's own host is the only origin allowed. Without a custom domain that host
+            # is the distribution's address, and naming it here would make a dependency loop
+            # (distribution -> security headers -> this bucket -> distribution), so that
+            # fallback allows any origin; URLs are presigned, so CORS isn't what protects photos.
+            allowed_origins=[f"https://{site_host}"] if domain else ["*"],
+            allowed_headers=["*"],
+            max_age=3600,
+        )
 
         # ---- Accounts: Cognito user pool, used by the site's own sign-in pages ----
         # Keep the password policy in sync with backend/local_dev.py and frontend/app.js.
@@ -346,12 +372,19 @@ class RecipeBookStack(Stack):
                 "TABLE_NAME": table.table_name,
                 "GUARDRAIL_ID": guardrail.attr_guardrail_id,
                 "GUARDRAIL_VERSION": "DRAFT",
+                "MEDIA_BUCKET": media_bucket.bucket_name,
             },
             log_group=api_logs,
         )
         table.grant_read_write_data(api_function)
         api_function.add_to_role_policy(iam.PolicyStatement(
             actions=["bedrock:ApplyGuardrail"], resources=[guardrail.attr_guardrail_arn]))
+        # Photo keys all start with photos/; the API signs uploads and views and moves the
+        # attached/unattached tag, nothing else in the bucket.
+        api_function.add_to_role_policy(iam.PolicyStatement(
+            actions=["s3:PutObject", "s3:PutObjectTagging", "s3:GetObject", "s3:DeleteObject",
+                     "s3:DeleteObjectTagging"],
+            resources=[media_bucket.arn_for_objects("photos/*")]))
 
         http_api = apigw.HttpApi(
             self, "HttpApi",
