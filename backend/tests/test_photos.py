@@ -318,3 +318,48 @@ def test_a_photo_past_its_expiry_is_refused_with_a_clear_message(api):
                           ExpressionAttributeValues={":e": int(time.time()) - 10})
     status, error = save(api, "alice", coverPhotoId=p)
     assert status == 400 and "expired" in error["message"] and "Add it again" in error["message"]
+
+
+def test_rollback_leaves_a_photo_another_recipe_claimed_alone(api, monkeypatch):
+    first = ready_photo(api, "alice")
+    claimed = ready_photo(api, "alice")
+    real_attach = photos.attach
+
+    def attach(table, user_id, photo_id, recipe_id):
+        if photo_id != claimed:
+            return real_attach(table, user_id, photo_id, recipe_id)
+        # Another recipe wins the photo between the check and this attach.
+        table.update_item(Key=photos.photo_item_key(user_id, photo_id),
+                          UpdateExpression="SET recipeId = :o REMOVE expiresAt", ExpressionAttributeValues={":o": "other"})
+        for size in ("full", "thumb"):
+            photos.S3.delete_object_tagging(Bucket=photos.MEDIA_BUCKET, Key=photos.photo_key(user_id, photo_id, size))
+        raise photos.NotAvailable()
+
+    monkeypatch.setattr(photos, "attach", attach)
+    status, _ = save(api, "alice", steps=[{"text": "a", "photoId": first}, {"text": "b", "photoId": claimed}])
+    monkeypatch.undo()
+    assert status == 400
+    # The photo we had attached is free again; the other recipe's photo is untouched.
+    item = photo_item(api, "alice", first)
+    assert "recipeId" not in item and "expiresAt" in item and tags_of(first) != []
+    assert photo_item(api, "alice", claimed)["recipeId"] == "other"
+    assert tags_of(claimed) == [] and tags_of(claimed, size="thumb") == []
+
+
+def test_a_saved_submission_keeps_its_photos_when_this_copy_fails(api, monkeypatch):
+    p = ready_photo(api, "alice")
+    real_save = api.save_recipe
+
+    def save_then_fail(item, previous_families, condition):
+        real_save(item, previous_families, condition)  # the "other copy" got its write in
+        raise RuntimeError("connection dropped")
+
+    monkeypatch.setattr(api, "save_recipe", save_then_fail)
+    try:
+        call(api, "POST /recipes", "alice", {**BASE, "coverPhotoId": p, "submissionId": "submission-0001"})
+    except ValueError:
+        pass  # the server error has no JSON body for the test helper to read
+    monkeypatch.undo()
+    item = photo_item(api, "alice", p)
+    assert "recipeId" in item and "expiresAt" not in item
+    assert tags_of(p) == [] and tags_of(p, size="thumb") == []

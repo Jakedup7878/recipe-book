@@ -35,7 +35,7 @@ from typing import Annotated, Literal
 
 import boto3
 from boto3.dynamodb.conditions import Attr, Key
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -775,10 +775,12 @@ def attach_photos(item, previous, profile):
     attached = []
     try:
         for photo_id in new:
-            attached.append(photo_id)  # before the call: a failure inside it may have half-attached it
             photos.attach(TABLE, user_id, photo_id, item["recipeId"])
+            attached.append(photo_id)
     except Exception as error:
-        detach_photos(user_id, attached, item["recipeId"])
+        if isinstance(error, photos.StillUploading):
+            attached.append(photo_id)  # its item was already updated; only a tag removal failed
+        detach_photos(user_id, attached, item["recipeId"])  # undoes only photos that are still ours
         if isinstance(error, photos.StillUploading):
             raise ApiError(409, "A photo is still uploading. Wait for it to finish, then save.")
         if isinstance(error, photos.NotAvailable):
@@ -793,7 +795,7 @@ def detach_photos(user_id, photo_ids, recipe_id):
     for photo_id in photo_ids:
         try:
             photos.detach(TABLE, user_id, photo_id, recipe_id)
-        except ClientError:
+        except (ClientError, BotoCoreError):
             LOG.exception("Could not detach photo %s", photo_id)
 
 
@@ -912,8 +914,12 @@ def create_recipe(recipe_in: RecipeIn, profile: Writer):
             # Two copies of one submission arrived at the same moment, and the other one saved it
             # (under the same recipe ID, so the photos are rightly attached).
             return resubmitted(load_recipe(recipe_id), written, recipe_in.visibility, profile)
-        # Nothing was saved, and a retry gets a new recipe ID: free the photos for it.
-        detach_photos(profile["userId"], attached, recipe_id)
+        # If a concurrent copy of this submission did save the recipe (same ID), its photos
+        # are rightly attached and must stay so.
+        saved = submission and TABLE.get_item(Key={"pk": f"RECIPE#{recipe_id}", "sk": "META"}).get("Item")
+        if not saved:
+            # Nothing was saved, and a retry gets a new recipe ID: free the photos for it.
+            detach_photos(profile["userId"], attached, recipe_id)
         raise
     return present([item], profile)[0]
 

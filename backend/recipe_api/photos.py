@@ -138,13 +138,6 @@ def attach(table, user_id, photo_id, recipe_id):
 def detach(table, user_id, photo_id, recipe_id):
     """Undoes `attach` for a save that failed: the photo is unattached again, tagged and expiring
     in two days, so it can be used by a later save (or cleaned up) instead of being stuck."""
-    for size in ("full", "thumb"):
-        try:
-            S3.put_object_tagging(Bucket=MEDIA_BUCKET, Key=photo_key(user_id, photo_id, size),
-                                  Tagging={"TagSet": [{"Key": "state", "Value": "unattached"}]})
-        except ClientError as error:
-            if not _missing(error):
-                raise
     try:
         table.update_item(
             Key=photo_item_key(user_id, photo_id),
@@ -152,8 +145,16 @@ def detach(table, user_id, photo_id, recipe_id):
             ConditionExpression="recipeId = :r",
             ExpressionAttributeValues={":r": recipe_id, ":e": int(time.time()) + UNATTACHED_TTL_SECONDS})
     except ClientError as error:
-        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
-            raise
+        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return  # it isn't ours (another recipe claimed it): its files must stay untagged
+        raise
+    for size in ("full", "thumb"):
+        try:
+            S3.put_object_tagging(Bucket=MEDIA_BUCKET, Key=photo_key(user_id, photo_id, size),
+                                  Tagging={"TagSet": [{"Key": "state", "Value": "unattached"}]})
+        except ClientError as error:
+            if not _missing(error):
+                raise
 
 
 def delete(table, user_id, photo_id):
