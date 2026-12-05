@@ -10,7 +10,7 @@ API_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "recipe_api")
 
 def use_fake_aws(table_name):
     """Point boto3 at fake credentials and make the API package importable."""
-    os.environ.update(TABLE_NAME=table_name, AWS_DEFAULT_REGION="us-east-2",
+    os.environ.update(TABLE_NAME=table_name, MEDIA_BUCKET="recipes-test-media", AWS_DEFAULT_REGION="us-east-2",
                       AWS_ACCESS_KEY_ID="testing", AWS_SECRET_ACCESS_KEY="testing")
     os.environ.pop("AWS_PROFILE", None)
     if API_DIR not in sys.path:
@@ -37,3 +37,8 @@ def create_table(table_name):
             "Projection": {"ProjectionType": "ALL"},
         }],
     )
+
+
+def create_media_bucket(name):
+    """Create the photo bucket in us-east-2, like the real one (call inside moto's mock_aws)."""
+    boto3.client("s3").create_bucket(Bucket=name, CreateBucketConfiguration={"LocationConstraint": "us-east-2"})

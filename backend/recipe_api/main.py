@@ -14,6 +14,7 @@ Single-table layout (pk / sk):
   FAMILY#<id>       META                 family name, owner, invite code
   FAMILY#<id>       MEMBER#<sub>         family membership
   INVITE#<code>     META                 invite code -> familyId
+  USER#<sub>        PHOTO#<id>           an uploaded recipe photo (TTL until it's attached to a recipe step)
   RATE#...          W#<window>           rate limiter counters (TTL)
 
 Indexes: gsi1 (gsi1pk, gsi1sk) holds the feeds; byAuthor (authorId, createdAt)
@@ -42,6 +43,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import moderation
+import photos
 import ratelimit
 
 IN_LAMBDA = "AWS_LAMBDA_FUNCTION_NAME" in os.environ
@@ -227,6 +229,33 @@ class CommentList(BaseModel):
     comments: list[Comment]
 
 
+class PhotoUpload(BaseModel):
+    # SVG is never allowed: it can carry script. The browser re-encodes to one of these two.
+    contentType: Literal["image/jpeg", "image/webp"]
+    width: int = Field(ge=1, le=1600)
+    height: int = Field(ge=1, le=1600)
+
+
+class Photo(BaseModel):
+    photoId: str
+    status: Literal["pending", "ready", "rejected"]
+    width: int
+    height: int
+    thumbUrl: str | None = None
+    fullUrl: str | None = None
+
+
+class SignedUpload(BaseModel):
+    url: str
+    fields: dict[str, str]
+
+
+class PhotoUploadTicket(BaseModel):
+    photoId: str
+    full: SignedUpload
+    thumb: SignedUpload
+
+
 class FamilyCreate(BaseModel):
     name: text(60)
 
@@ -313,6 +342,7 @@ def anonymous(request: Request, response: Response) -> None:
 Reader = Annotated[dict, Depends(signed_in("read"))]
 Writer = Annotated[dict, Depends(signed_in("write"))]
 Commenter = Annotated[dict, Depends(signed_in("comment"))]
+Uploader = Annotated[dict, Depends(signed_in("upload"))]
 
 
 # ---------- helpers ----------
@@ -1137,4 +1167,30 @@ def public_comments(id: str):
 
 
 # Lambda entry point (handler = "main.handler").
+# ---------- photos ----------
+
+@app.post("/photos", response_model=PhotoUploadTicket, status_code=201, tags=["photos"])
+def start_photo_upload(photo_in: PhotoUpload, profile: Uploader):
+    photo_id = uuid.uuid4().hex
+    user_id = profile["userId"]
+    TABLE.put_item(Item=photos.new_item(user_id, photo_id, photo_in.contentType,
+                                        photo_in.width, photo_in.height, now_iso()))
+    return {
+        "photoId": photo_id,
+        "full": photos.presign_upload(photos.photo_key(user_id, photo_id, "full"),
+                                      photo_in.contentType, photos.FULL_MAX_BYTES),
+        "thumb": photos.presign_upload(photos.photo_key(user_id, photo_id, "thumb"),
+                                       photo_in.contentType, photos.THUMB_MAX_BYTES),
+    }
+
+
+@app.get("/photos/{photoId}", response_model=Photo, tags=["photos"])
+def get_photo(photoId: str, profile: Reader):
+    # Looked up under the caller's own account, so anyone else's photo is simply not found.
+    item = TABLE.get_item(Key=photos.photo_item_key(profile["userId"], photoId)).get("Item")
+    if not item:
+        raise ApiError(404, "Photo not found.")
+    return photos.view(item, include_full=True)
+
+
 handler = Mangum(app, lifespan="off")

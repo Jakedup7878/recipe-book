@@ -99,6 +99,8 @@ ROUTES = [
     ("/recipes/{id}/comments", "GET", True),
     ("/recipes/{id}/comments", "POST", True),
     ("/recipes/{id}/comments/{commentId}", "DELETE", True),
+    ("/photos", "POST", True),
+    ("/photos/{photoId}", "GET", True),
     ("/families", "POST", True),
     ("/families/mine", "GET", True),
     ("/families/invite/{code}", "GET", True),
@@ -212,7 +214,7 @@ class RecipeBookStack(Stack):
         # to load images from and upload to.
         media_origin = f"https://{media_bucket.bucket_regional_domain_name}"
         region = self.region
-        headers =cloudfront.ResponseHeadersPolicy(
+        headers = cloudfront.ResponseHeadersPolicy(
             self, "SecurityHeaders",
             security_headers_behavior=cloudfront.ResponseSecurityHeadersBehavior(
                 content_security_policy=cloudfront.ResponseHeadersContentSecurityPolicy(
@@ -385,6 +387,11 @@ class RecipeBookStack(Stack):
             actions=["s3:PutObject", "s3:PutObjectTagging", "s3:GetObject", "s3:DeleteObject",
                      "s3:DeleteObjectTagging"],
             resources=[media_bucket.arn_for_objects("photos/*")]))
+        # Without ListBucket, S3 answers 403 instead of 404 for a missing key, and the API
+        # checks "has the thumbnail arrived yet?" that way.
+        api_function.add_to_role_policy(iam.PolicyStatement(
+            actions=["s3:ListBucket"], resources=[media_bucket.bucket_arn],
+            conditions={"StringLike": {"s3:prefix": "photos/*"}}))
 
         http_api = apigw.HttpApi(
             self, "HttpApi",

@@ -13,6 +13,7 @@ LIMITS = {
     "read": (120, 60),        # signed-in reads per account
     "write": (30, 60),        # signed-in creates/updates/deletes per account
     "comment": (10, 60),      # new comments per account
+    "upload": (30, 3600),     # new photo uploads per account, per hour
     "anonymous": (60, 60),    # public reads per IP address
 }
 
