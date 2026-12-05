@@ -153,11 +153,12 @@ def test_api_can_use_photo_objects_only_under_the_photos_prefix():
     assert sorted(statement["Action"]) == ["s3:DeleteObject", "s3:DeleteObjectTagging", "s3:GetObject",
                                            "s3:PutObject", "s3:PutObjectTagging"]
     assert statement["Resource"] == {"Fn::Join": ["", [{"Fn::GetAtt": [logical_id, "Arn"]}, "/photos/*"]]}
-    # Listing (needed so a missing key reads as 404, not 403) is limited to the same prefix.
+    # Listing is what makes S3 answer 404 (not 403) for a missing key. It has no prefix condition,
+    # because s3:prefix is only set on list requests and would not apply to HeadObject.
     (listing,) = [s for p in t.find_resources("AWS::IAM::Policy").values()
                   for s in p["Properties"]["PolicyDocument"]["Statement"] if s["Action"] == "s3:ListBucket"]
     assert listing["Resource"] == {"Fn::GetAtt": [logical_id, "Arn"]}
-    assert listing["Condition"] == {"StringLike": {"s3:prefix": "photos/*"}}
+    assert "Condition" not in listing
 
 
 def test_without_a_domain_the_site_uses_the_cloudfront_address():

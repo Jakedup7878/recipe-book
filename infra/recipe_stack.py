@@ -388,10 +388,11 @@ class RecipeBookStack(Stack):
                      "s3:DeleteObjectTagging"],
             resources=[media_bucket.arn_for_objects("photos/*")]))
         # Without ListBucket, S3 answers 403 instead of 404 for a missing key, and the API
-        # checks "has the thumbnail arrived yet?" that way.
+        # checks "has the thumbnail arrived yet?" that way. No prefix condition: s3:prefix only
+        # exists on list requests, so it would not apply to HeadObject. The bucket holds nothing
+        # but photos.
         api_function.add_to_role_policy(iam.PolicyStatement(
-            actions=["s3:ListBucket"], resources=[media_bucket.bucket_arn],
-            conditions={"StringLike": {"s3:prefix": "photos/*"}}))
+            actions=["s3:ListBucket"], resources=[media_bucket.bucket_arn]))
 
         http_api = apigw.HttpApi(
             self, "HttpApi",

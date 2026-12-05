@@ -1166,7 +1166,6 @@ def public_comments(id: str):
     return comments_for(visible_recipe(id, None))
 
 
-# Lambda entry point (handler = "main.handler").
 # ---------- photos ----------
 
 @app.post("/photos", response_model=PhotoUploadTicket, status_code=201, tags=["photos"])
@@ -1193,4 +1192,5 @@ def get_photo(photoId: str, profile: Reader):
     return photos.view(item, include_full=True)
 
 
+# Lambda entry point (handler = "main.handler").
 handler = Mangum(app, lifespan="off")
