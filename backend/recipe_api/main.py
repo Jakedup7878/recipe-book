@@ -26,6 +26,7 @@ web links; everything else (family recipes, drafts, their comments) for crime on
 """
 
 import datetime
+import logging
 import os
 import secrets
 import time
@@ -46,6 +47,7 @@ import moderation
 import photos
 import ratelimit
 
+LOG = logging.getLogger(__name__)
 IN_LAMBDA = "AWS_LAMBDA_FUNCTION_NAME" in os.environ
 TABLE = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
 FEED_LIMIT = 50
@@ -163,11 +165,30 @@ class Profile(BaseModel):
     createdAt: str
 
 
+StepText = text(2000, required=False)  # named here because a field called `text` hides the function
+
+
+class StepIn(BaseModel):
+    text: StepText = ""
+    photoId: str | None = Field(None, max_length=64, description="A photo you uploaded, shown with this step.")
+
+
+def tidy_steps(steps):
+    """Plain strings become steps; a step with no text and no photo is dropped, like a blank line."""
+    steps = [StepIn(text=step) if isinstance(step, str) else step for step in steps]
+    return [step for step in steps if step.text or step.photoId]
+
+
+Steps = Annotated[list[StepIn | StepText], Field(max_length=100), AfterValidator(tidy_steps)]
+
+
 class RecipeIn(BaseModel):
     title: text(120)
     description: text(2000, required=False) = ""
     ingredients: lines(500) = Field(default_factory=list, description="At least one, unless it's a draft.")
-    steps: lines(2000) = Field(default_factory=list, description="At least one, unless it's a draft.")
+    steps: Steps = Field(default_factory=list, description="At least one, unless it's a draft. Each is a line of "
+                                                           "text, or text with a photo (one photo per step).")
+    coverPhotoId: str | None = Field(None, max_length=64, description="A photo you uploaded, shown on the recipe's card.")
     visibility: Literal["public", "family", "draft"] = Field(
         "public", description="A draft is seen only by its author and needs only a title. Sharing it later makes "
                               "it public or family-only; a shared recipe can't become a draft again.")
@@ -186,12 +207,28 @@ class Sharing(BaseModel):
     familyIds: FamilyChoice = Field(None, description="For family-only: the families that can see it.")
 
 
+class Photo(BaseModel):
+    photoId: str
+    status: Literal["pending", "ready", "rejected"]
+    width: int
+    height: int
+    thumbUrl: str | None = None
+    fullUrl: str | None = None
+
+
+class Step(BaseModel):
+    text: str
+    photo: Photo | None = Field(None, description="Empty when the step has no photo, or you may not see it yet.")
+
+
 class Recipe(BaseModel):
     recipeId: str
     title: str
     description: str = ""
     ingredients: list[str]
-    steps: list[str]
+    steps: list[Step]
+    cover: Photo | None = Field(None, description="Empty when there's no cover photo, or you may not see it yet. "
+                                                  "Lists carry only its thumbUrl.")
     visibility: Literal["public", "family", "draft"]
     familyIds: list[str] = Field(default_factory=list,
                                  description="The families a family-only recipe is shared with: all of them for "
@@ -234,15 +271,6 @@ class PhotoUpload(BaseModel):
     contentType: Literal["image/jpeg", "image/webp"]
     width: int = Field(ge=1, le=1600)
     height: int = Field(ge=1, le=1600)
-
-
-class Photo(BaseModel):
-    photoId: str
-    status: Literal["pending", "ready", "rejected"]
-    width: int
-    height: int
-    thumbUrl: str | None = None
-    fullUrl: str | None = None
 
 
 class SignedUpload(BaseModel):
@@ -561,9 +589,13 @@ def visible_recipe(recipe_id, profile):
     return recipe
 
 
-def present(recipes, profile):
+def present(recipes, profile, photos: Literal["all", "cover"] = "all"):
     """Recipes as `profile` may see them, with current author names. Only the author
-    learns every family a recipe is shared with; other members see only their own."""
+    learns every family a recipe is shared with; other members see only their own.
+
+    Callers have already checked that `profile` may see each recipe; that check is what
+    decides who gets photo links, because they are signed fresh here on every read.
+    Feeds pass photos="cover": just the cover's thumbnail, nothing on the steps."""
     viewer_families = family_ids(profile) if profile else set()
     shown = []
     for recipe in with_current_names(recipes):
@@ -571,7 +603,28 @@ def present(recipes, profile):
         if not profile or recipe["authorId"] != profile["userId"]:
             shared &= viewer_families
         shown.append({**recipe, "familyIds": sorted(shared)})
-    return shown
+    return with_photos(shown, profile, photos)
+
+
+def with_photos(recipes, profile, detail):
+    """Each recipe with `cover` and its steps as `{"text", "photo"}`, photo links signed for `profile`."""
+    wanted = {}
+    for recipe in recipes:
+        ids = photos.recipe_photo_ids(recipe)
+        if detail == "cover":
+            ids = ids[:1] if recipe.get("coverPhotoId") else []
+        wanted.update({(recipe["authorId"], photo_id): photos.photo_item_key(recipe["authorId"], photo_id)
+                       for photo_id in ids})
+    found = photos.views_for(batch_get(list(wanted.values())), profile["userId"] if profile else None)
+    results = []
+    for recipe in recipes:
+        cover = found.get(recipe.get("coverPhotoId"))
+        if cover and detail == "cover":
+            cover = {**cover, "fullUrl": None}
+        steps = [{"text": step["text"], "photo": found.get(step.get("photoId")) if detail == "all" else None}
+                 for step in photos.step_list(recipe)]
+        results.append({**recipe, "steps": steps, "cover": cover})
+    return results
 
 
 def chosen_families(visibility, requested, profile, recipe=None):
@@ -644,7 +697,7 @@ RECIPE_FIX = "Edit it, or save it as a draft or share it with family instead."
 
 def recipe_texts(recipe):
     return [recipe.get("title", ""), recipe.get("description", ""), *recipe.get("ingredients", []),
-            *recipe.get("steps", [])]
+            *(step["text"] for step in photos.step_list(recipe))]
 
 
 def screen_recipe(item):
@@ -659,9 +712,73 @@ def screen_recipe(item):
 
 
 def content_key(recipe):
-    """What a person wrote, ignoring case and spacing. Recipes with equal keys are the same recipe."""
+    """What a person wrote, ignoring case and spacing. Recipes with equal keys are the same recipe.
+    The photos count too: a photo belongs to one recipe, so the same photos mean the same submission."""
     return (tidy(recipe.get("title", "")), tidy(recipe.get("description", "")),
-            tuple(map(tidy, recipe.get("ingredients", []))), tuple(map(tidy, recipe.get("steps", []))))
+            tuple(map(tidy, recipe.get("ingredients", []))),
+            tuple((tidy(step["text"]), step.get("photoId")) for step in photos.step_list(recipe)),
+            recipe.get("coverPhotoId"))
+
+
+MAX_STEP_PHOTOS = 12
+
+
+def written_content(recipe_in: RecipeIn):
+    """What a request writes into the recipe: its text and photo IDs, with steps in the stored form
+    (`{"text", "photoId"?}`). Refuses the photo mistakes that need no lookup."""
+    steps = []
+    for step in recipe_in.steps:
+        if step.photoId and not step.text:
+            raise ApiError(400, "A step with a photo needs some text.")
+        steps.append({"text": step.text, **({"photoId": step.photoId} if step.photoId else {})})
+    written = recipe_in.model_dump(exclude={"visibility", "familyIds", "familyId", "submissionId", "steps",
+                                            "coverPhotoId"})
+    if recipe_in.coverPhotoId:
+        written["coverPhotoId"] = recipe_in.coverPhotoId
+    written["steps"] = steps
+    ids = photos.recipe_photo_ids(written)
+    if len(set(ids)) != len(ids):
+        raise ApiError(400, "Each photo can be used only once in a recipe.")
+    if len(ids) - bool(recipe_in.coverPhotoId) > MAX_STEP_PHOTOS:
+        raise ApiError(400, f"A recipe can have at most {MAX_STEP_PHOTOS} photos on its steps, plus a cover photo.")
+    return written
+
+
+def attach_photos(item, previous, profile):
+    """Checks the photos this save newly uses, then attaches them to the recipe: each must be the
+    caller's own, not rejected, not on another recipe, and fully uploaded. Photos the recipe
+    already had are left alone. If the save itself then fails, they stay attached to this
+    recipe ID, which is harmless: saving again reattaches them."""
+    owned = set(photos.recipe_photo_ids(previous)) if previous else set()
+    new = [photo_id for photo_id in photos.recipe_photo_ids(item) if photo_id not in owned]
+    if not new:
+        return
+    found = {p["photoId"]: p for p in batch_get([photos.photo_item_key(profile["userId"], i) for i in new])}
+    for photo_id in new:
+        photo = found.get(photo_id)
+        if not photo:
+            raise ApiError(400, "One of the photos isn't one of yours. Upload it again.")
+        if photo["status"] == "rejected":
+            raise ApiError(400, "One of the photos didn't pass the photo check. Remove it, or choose another.")
+        if photo.get("recipeId", item["recipeId"]) != item["recipeId"]:
+            raise ApiError(400, "One of the photos is already used in another recipe.")
+    for photo_id in new:
+        try:
+            photos.attach(TABLE, profile["userId"], photo_id, item["recipeId"])
+        except photos.StillUploading:
+            raise ApiError(409, "A photo is still uploading. Wait for it to finish, then save.")
+        except photos.NotAvailable:
+            raise ApiError(400, "One of the photos is already used in another recipe.")
+
+
+def delete_photos(user_id, photo_ids):
+    """Deletes photos' files and items. Runs after the recipe change succeeded, so a failure here
+    is logged and skipped rather than turned into an error for a save that worked."""
+    for photo_id in photo_ids:
+        try:
+            photos.delete(TABLE, user_id, photo_id)
+        except ClientError:
+            LOG.exception("Could not delete photo %s", photo_id)
 
 
 def resubmitted(earlier, written, visibility, profile):
@@ -733,7 +850,7 @@ def newest_first(recipes):
 
 @app.post("/recipes", response_model=Recipe, status_code=201, tags=["recipes"])
 def create_recipe(recipe_in: RecipeIn, profile: Writer):
-    written = recipe_in.model_dump(exclude={"visibility", "familyIds", "familyId", "submissionId"})
+    written = written_content(recipe_in)
     # Duplicates. A form's submissionId always names the same recipe ID, so a second tap or a
     # retry gets the recipe already saved; and a recipe identical to one you have is refused.
     submission = recipe_in.submissionId
@@ -761,6 +878,7 @@ def create_recipe(recipe_in: RecipeIn, profile: Writer):
         "updatedAt": created,
     }, recipe_in.visibility, families)
     screen_recipe(item)
+    attach_photos(item, None, profile)
     try:
         save_recipe(item, set(), {"ConditionExpression": "attribute_not_exists(pk)"})
     except ApiError as error:
@@ -778,14 +896,14 @@ def list_recipes(profile: Reader):
     family = {r["recipeId"]: r for family_id in family_ids(profile) for r in family_feed(family_id)}
     family = newest_first(family.values())[:FEED_LIMIT]
     public = query_feed("PUBLIC")
-    shown = present(family + public, profile)
+    shown = present(family + public, profile, "cover")
     return {"family": shown[:len(family)], "public": shown[len(family):]}
 
 
 @app.get("/me/recipes", response_model=RecipeList, tags=["recipes"],
          summary="Every recipe you've written, public, family-only and drafts, newest first")
 def my_recipes(profile: Reader):
-    return {"recipes": present(newest_first(author_recipes(profile["userId"])), profile)}
+    return {"recipes": present(newest_first(author_recipes(profile["userId"])), profile, "cover")}
 
 
 def author_recipes(user_id):
@@ -816,8 +934,8 @@ def update_recipe(id: str, recipe_in: RecipeIn, profile: Writer):
     recipe = own_recipe(id, profile, "edit")
     families = chosen_families(recipe_in.visibility, requested_families(recipe_in), profile, recipe)
     item = with_sharing({
-        **recipe,
-        **recipe_in.model_dump(exclude={"visibility", "familyIds", "familyId"}),
+        **{k: v for k, v in recipe.items() if k != "coverPhotoId"},  # a request without a cover removes it
+        **written_content(recipe_in),
         "authorName": profile["displayName"],
         "updatedAt": now_iso(),
     }, recipe_in.visibility, families, previous=recipe)
@@ -827,8 +945,12 @@ def update_recipe(id: str, recipe_in: RecipeIn, profile: Writer):
 def save_edit(item, recipe, profile):
     """Checks and saves a change to an existing recipe, only if its author is still the one saving."""
     screen_recipe(item)
+    attach_photos(item, recipe, profile)
     save_recipe(item, recipe_family_ids(recipe), {"ConditionExpression": "authorId = :a",
                                                   "ExpressionAttributeValues": {":a": profile["userId"]}})
+    # Only now that the new version is saved are the photos it dropped safe to delete.
+    kept = set(photos.recipe_photo_ids(item))
+    delete_photos(profile["userId"], [p for p in photos.recipe_photo_ids(recipe) if p not in kept])
     return present([item], profile)[0]
 
 
@@ -854,6 +976,7 @@ def delete_recipe(id: str, profile: Writer):
     with TABLE.batch_writer() as batch:
         for key in keys:
             batch.delete_item(Key={"pk": key["pk"], "sk": key["sk"]})
+    delete_photos(profile["userId"], photos.recipe_photo_ids(recipe))
 
 
 # ---------- comments ----------
@@ -1076,7 +1199,7 @@ def rename_family(familyId: str, rename: FamilyRename, profile: Writer):
          summary="The family-only recipes shared with one family, newest first (members only)")
 def family_recipes(familyId: str, profile: Reader):
     require_family(profile, familyId)
-    return {"recipes": present(family_feed(familyId), profile)}
+    return {"recipes": present(family_feed(familyId), profile, "cover")}
 
 
 @app.post("/families/{familyId}/leave", response_model=MyFamilies, tags=["families"],
@@ -1152,7 +1275,7 @@ def upgrade_profile_by_id(user_id):
 
 @app.get("/public/recipes", response_model=RecipeList, tags=["public"], dependencies=[Depends(anonymous)])
 def public_list():
-    return {"recipes": present(query_feed("PUBLIC"), None)}
+    return {"recipes": present(query_feed("PUBLIC"), None, "cover")}
 
 
 @app.get("/public/recipes/{id}", response_model=Recipe, tags=["public"], dependencies=[Depends(anonymous)])

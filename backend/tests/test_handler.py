@@ -595,7 +595,8 @@ def test_public_recipes_must_pass_every_content_rule(api):
     status, error = call(api, "PUT /recipes/{id}", "alice", {**RECIPE, "steps": ["mix", "testswear", "fry"]},
                          id=clean["recipeId"])
     assert status == 400 and "profanity" in error["message"]
-    assert call(api, "GET /public/recipes/{id}", id=clean["recipeId"])[1]["steps"] == ["mix", "fry"]
+    assert call(api, "GET /public/recipes/{id}", id=clean["recipeId"])[1]["steps"] == [
+        {"text": "mix", "photo": None}, {"text": "fry", "photo": None}]
     # Several findings are listed together.
     error = call(api, "POST /recipes", "alice", {**RECIPE, "title": "testhate testsexual"})[1]
     assert "hateful content and sexual content" in error["message"]

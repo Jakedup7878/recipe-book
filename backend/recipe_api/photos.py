@@ -87,3 +87,74 @@ def view(item: dict, include_full: bool) -> dict:
         "thumbUrl": presign_download(thumb_key) if show and (ready or exists(thumb_key)) else None,
         "fullUrl": presign_download(photo_key(item["ownerId"], item["photoId"], "full")) if ready else None,
     }
+
+
+class StillUploading(Exception):
+    """One of the photo's files hasn't arrived in the bucket yet."""
+
+
+class NotAvailable(Exception):
+    """The photo is gone, or already belongs to a different recipe."""
+
+
+def _missing(error):
+    return error.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound")
+
+
+def attach(table, user_id, photo_id, recipe_id):
+    """Marks a photo as part of a recipe, so it stops expiring: removes the `unattached` tag
+    from both files (the bucket's lifecycle rule only deletes tagged files) and the item's TTL.
+    Safe to repeat for the same recipe, so a save that is retried after a conflict just works.
+
+    Both files are checked first so a half-uploaded photo isn't left half-untagged."""
+    keys = [photo_key(user_id, photo_id, size) for size in ("full", "thumb")]
+    if not all(exists(key) for key in keys):
+        raise StillUploading()
+    for key in keys:
+        try:
+            S3.delete_object_tagging(Bucket=MEDIA_BUCKET, Key=key)
+        except ClientError as error:
+            if _missing(error):  # deleted between the check and now
+                raise StillUploading()
+            raise
+    try:
+        table.update_item(
+            Key=photo_item_key(user_id, photo_id),
+            UpdateExpression="SET recipeId = :r REMOVE expiresAt",
+            ConditionExpression="attribute_exists(pk) AND (attribute_not_exists(recipeId) OR recipeId = :r)",
+            ExpressionAttributeValues={":r": recipe_id})
+    except ClientError as error:
+        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            raise NotAvailable()
+        raise
+
+
+def delete(table, user_id, photo_id):
+    """Removes a photo's files and its item. Deleting a file that's already gone is not an error in S3."""
+    for size in ("full", "thumb"):
+        S3.delete_object(Bucket=MEDIA_BUCKET, Key=photo_key(user_id, photo_id, size))
+    table.delete_item(Key=photo_item_key(user_id, photo_id))
+
+
+def step_list(recipe: dict) -> list[dict]:
+    """A recipe's steps as `{"text", "photoId"?}` maps. Recipes saved before steps could have
+    photos hold plain strings; those are read this way and only rewritten when next saved."""
+    return [{"text": step} if isinstance(step, str) else dict(step) for step in recipe.get("steps", [])]
+
+
+def recipe_photo_ids(recipe: dict) -> list[str]:
+    """The cover first, then the steps' photos in order."""
+    cover = [recipe["coverPhotoId"]] if recipe.get("coverPhotoId") else []
+    return cover + [step["photoId"] for step in step_list(recipe) if step.get("photoId")]
+
+
+def views_for(items, viewer_id) -> dict:
+    """Photo responses by photoId for PHOTO items, as `viewer_id` may see them: only a photo's
+    uploader sees it before it's ready (or after it's rejected). Whether the viewer may see the
+    recipe at all is decided before this is called, so no visibility is stored per photo."""
+    shown = {}
+    for item in items:
+        mine = item["ownerId"] == viewer_id
+        if mine or item["status"] == "ready":
+            shown[item["photoId"]] = view(item, include_full=mine)
+    return shown

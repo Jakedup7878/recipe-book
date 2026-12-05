@@ -73,3 +73,196 @@ def test_new_photo_expires_unless_attached(api):
     item = api.TABLE.get_item(Key=photos.photo_item_key("alice", ticket["photoId"]))["Item"]
     assert abs(int(item["expiresAt"]) - (time.time() + 172800)) <= 5
     assert item["status"] == "pending" and item["ownerId"] == "alice"
+
+
+# ---------- photos on recipes ----------
+
+BASE = {"title": "Pancakes", "ingredients": ["flour"], "steps": ["mix"]}
+UNUSED_MESSAGE = "A photo is still uploading. Wait for it to finish, then save."
+
+
+def upload(api, user, status="ready", objects=True):
+    """A photo as the upload route leaves it, with its files in the bucket unless `objects` is False."""
+    pid = call(api, "POST /photos", user, JPEG)[1]["photoId"]
+    if objects:
+        for size in ("full", "thumb"):
+            photos.S3.put_object(Bucket=photos.MEDIA_BUCKET, Key=photos.photo_key(user, pid, size), Body=b"x",
+                                 Tagging="state=unattached")
+    set_status(api, user, pid, status)
+    return pid
+
+
+def set_status(api, user, pid, status):
+    api.TABLE.update_item(Key=photos.photo_item_key(user, pid), UpdateExpression="SET #s = :s",
+                          ExpressionAttributeNames={"#s": "status"}, ExpressionAttributeValues={":s": status})
+
+
+def ready_photo(api, user):
+    return upload(api, user, "ready")
+
+
+def save(api, user, **fields):
+    return call(api, "POST /recipes", user, {**BASE, **fields})
+
+
+def keys_in_bucket():
+    listing = photos.S3.list_objects_v2(Bucket=photos.MEDIA_BUCKET)
+    return {entry["Key"] for entry in listing.get("Contents", [])}
+
+
+def photo_item(api, user, pid):
+    return api.TABLE.get_item(Key=photos.photo_item_key(user, pid)).get("Item")
+
+
+def test_steps_carry_their_photos_through_reordering(api):
+    p1 = ready_photo(api, "alice")
+    status, recipe = save(api, "alice", steps=[{"text": "A", "photoId": p1}, "B"])
+    assert status == 201
+    assert [(s["text"], s["photo"] and s["photo"]["photoId"]) for s in recipe["steps"]] == [("A", p1), ("B", None)]
+    status, edited = call(api, "PUT /recipes/{id}", "alice",
+                          {**BASE, "steps": ["B", {"text": "A", "photoId": p1}]}, id=recipe["recipeId"])
+    assert status == 200
+    assert [(s["text"], s["photo"] and s["photo"]["photoId"]) for s in edited["steps"]] == [("B", None), ("A", p1)]
+
+
+def test_cover_is_returned_with_its_urls_and_can_be_removed(api):
+    p = ready_photo(api, "alice")
+    recipe = save(api, "alice", coverPhotoId=p)[1]
+    assert recipe["cover"]["photoId"] == p
+    assert recipe["cover"]["thumbUrl"].startswith(f"{HOST}/photos/alice/{p}/thumb?")
+    assert recipe["cover"]["fullUrl"].startswith(f"{HOST}/photos/alice/{p}/full?")
+    edited = call(api, "PUT /recipes/{id}", "alice", BASE, id=recipe["recipeId"])[1]
+    assert edited["cover"] is None
+    assert "coverPhotoId" not in api.TABLE.get_item(Key={"pk": f"RECIPE#{recipe['recipeId']}", "sk": "META"})["Item"]
+
+
+def test_old_string_steps_still_read_and_upgrade_on_save(api):
+    key = {"pk": "RECIPE#old", "sk": "META"}
+    api.TABLE.put_item(Item={**key, "recipeId": "old", "title": "Old", "description": "",
+                             "ingredients": ["egg"], "steps": ["mix", "fry"], "visibility": "public",
+                             "authorId": "alice", "authorName": "alice", "createdAt": "2020-01-01T00:00:00Z",
+                             "updatedAt": "2020-01-01T00:00:00Z", "gsi1pk": "PUBLIC", "gsi1sk": "2020#old"})
+    steps = call(api, "GET /public/recipes/{id}", id="old")[1]["steps"]
+    assert steps == [{"text": "mix", "photo": None}, {"text": "fry", "photo": None}]
+    assert api.TABLE.get_item(Key=key)["Item"]["steps"] == ["mix", "fry"]
+    call(api, "PUT /recipes/{id}", "alice", {**BASE, "title": "Old", "steps": ["mix", "fry"]}, id="old")
+    assert api.TABLE.get_item(Key=key)["Item"]["steps"] == [{"text": "mix"}, {"text": "fry"}]
+
+
+def test_photo_urls_follow_the_recipes_visibility(api):
+    family = call(api, "POST /families", "alice", {"name": "Washingtons"})[1]
+    call(api, "POST /families/join", "bob", {"inviteCode": family["inviteCode"]})
+    step_photo = ready_photo(api, "alice")
+    recipe = save(api, "alice", visibility="family", coverPhotoId=ready_photo(api, "alice"),
+                  steps=[{"text": "A", "photoId": step_photo}])[1]
+    rid = recipe["recipeId"]
+    member = call(api, "GET /recipes/{id}", "bob", id=rid)[1]
+    assert member["cover"]["fullUrl"] and member["steps"][0]["photo"]["fullUrl"]
+    assert call(api, "GET /recipes/{id}", "carol", id=rid)[0] == 404
+    assert call(api, "GET /public/recipes/{id}", id=rid)[0] == 404
+    assert call(api, "PUT /recipes/{id}/sharing", "alice", {"visibility": "public"}, id=rid)[0] == 200
+    shown = call(api, "GET /public/recipes/{id}", id=rid)[1]
+    assert shown["cover"]["fullUrl"] and shown["steps"][0]["photo"]["fullUrl"]
+    # Sharing keeps the photos, and the link-holder sees them again only through the new visibility.
+    assert call(api, "PUT /recipes/{id}/sharing", "alice", {"visibility": "family"}, id=rid)[0] == 200
+    assert call(api, "GET /public/recipes/{id}", id=rid)[0] == 404
+    assert call(api, "GET /recipes/{id}", "carol", id=rid)[0] == 404
+    assert call(api, "GET /recipes/{id}", "alice", id=rid)[1]["steps"][0]["photo"]["photoId"] == step_photo
+
+
+def test_others_never_see_pending_or_rejected_photos(api):
+    family = call(api, "POST /families", "alice", {"name": "Washingtons"})[1]
+    call(api, "POST /families/join", "bob", {"inviteCode": family["inviteCode"]})
+    pending = upload(api, "alice", "pending")
+    recipe = save(api, "alice", visibility="family", coverPhotoId=pending)[1]
+    rid = recipe["recipeId"]
+    assert recipe["cover"]["status"] == "pending"  # the author sees every status
+    assert call(api, "GET /recipes/{id}", "bob", id=rid)[1]["cover"] is None
+    # A photo rejected after it was attached stays attached, but only its author learns of it.
+    set_status(api, "alice", pending, "rejected")
+    assert call(api, "GET /recipes/{id}", "bob", id=rid)[1]["cover"] is None
+    assert call(api, "GET /recipes/{id}", "alice", id=rid)[1]["cover"]["status"] == "rejected"
+
+
+def test_a_photo_must_be_yours_unused_and_not_rejected(api):
+    assert save(api, "alice", coverPhotoId=ready_photo(api, "bob"))[0] == 400
+    assert save(api, "alice", coverPhotoId="nothing")[0] == 400
+    assert save(api, "alice", coverPhotoId=upload(api, "alice", "rejected"))[0] == 400
+    used = ready_photo(api, "alice")
+    assert save(api, "alice", coverPhotoId=used)[0] == 201
+    assert save(api, "alice", title="Waffles", coverPhotoId=used)[0] == 400
+    twice = ready_photo(api, "alice")
+    assert save(api, "alice", title="Crepes", coverPhotoId=twice, steps=[{"text": "mix", "photoId": twice}])[0] == 400
+    assert save(api, "alice", title="Toast",
+                steps=[{"text": "a", "photoId": twice}, {"text": "b", "photoId": twice}])[0] == 400
+
+
+def test_saving_while_a_photo_is_uploading_is_refused(api):
+    p = upload(api, "alice", "pending", objects=False)
+    assert save(api, "alice", coverPhotoId=p) == (409, {"message": UNUSED_MESSAGE})
+    assert "recipeId" not in photo_item(api, "alice", p)
+
+
+def test_a_step_with_a_photo_needs_text(api):
+    p = ready_photo(api, "alice")
+    status, error = save(api, "alice", steps=[{"text": "", "photoId": p}])
+    assert (status, error) == (400, {"message": "A step with a photo needs some text."})
+    # Blank text with no photo is still just dropped.
+    assert save(api, "alice", steps=["", "mix"])[1]["steps"] == [{"text": "mix", "photo": None}]
+
+
+def test_at_most_twelve_step_photos(api):
+    ids = [ready_photo(api, "alice") for _ in range(13)]
+
+    def steps(n):
+        return [{"text": f"step {i}", "photoId": p} for i, p in enumerate(ids[:n])]
+
+    assert save(api, "alice", steps=steps(13))[0] == 400
+    # The cover is on top of the twelve.
+    assert save(api, "alice", steps=steps(12), coverPhotoId=ready_photo(api, "alice"))[0] == 201
+
+
+def test_removed_photos_and_deleted_recipes_delete_their_files(api):
+    p1, p2, cover = (ready_photo(api, "alice") for _ in range(3))
+    recipe = save(api, "alice", coverPhotoId=cover,
+                  steps=[{"text": "a", "photoId": p1}, {"text": "b", "photoId": p2}])[1]
+    rid = recipe["recipeId"]
+    assert len(keys_in_bucket()) == 6
+    call(api, "PUT /recipes/{id}", "alice",
+         {**BASE, "coverPhotoId": cover, "steps": ["a", {"text": "b", "photoId": p2}]}, id=rid)
+    assert not keys_in_bucket() & {photos.photo_key("alice", p1, s) for s in ("full", "thumb")}
+    assert photo_item(api, "alice", p1) is None
+    assert len(keys_in_bucket()) == 4
+    assert call(api, "DELETE /recipes/{id}", "alice", id=rid)[0] == 204
+    assert keys_in_bucket() == set()
+    assert photo_item(api, "alice", p2) is None and photo_item(api, "alice", cover) is None
+
+
+def test_attaching_removes_the_unattached_tag_and_expiry(api):
+    p = ready_photo(api, "alice")
+    full = photos.photo_key("alice", p, "full")
+    assert photos.S3.get_object_tagging(Bucket=photos.MEDIA_BUCKET, Key=full)["TagSet"] != []
+    rid = save(api, "alice", coverPhotoId=p)[1]["recipeId"]
+    for size in ("full", "thumb"):
+        tags = photos.S3.get_object_tagging(Bucket=photos.MEDIA_BUCKET, Key=photos.photo_key("alice", p, size))
+        assert tags["TagSet"] == []
+    item = photo_item(api, "alice", p)
+    assert "expiresAt" not in item and item["recipeId"] == rid
+
+
+def test_feeds_show_only_the_cover_thumb(api):
+    save(api, "alice", coverPhotoId=ready_photo(api, "alice"),
+         steps=[{"text": "a", "photoId": ready_photo(api, "alice")}])
+    cards = [call(api, "GET /recipes", "alice")[1]["public"][0],
+             call(api, "GET /me/recipes", "alice")[1]["recipes"][0],
+             call(api, "GET /public/recipes")[1]["recipes"][0]]
+    for card in cards:
+        assert card["cover"]["thumbUrl"] and card["cover"]["fullUrl"] is None
+        assert card["steps"][0]["photo"] is None
+
+
+def test_moderation_reads_step_text(api):
+    p = ready_photo(api, "alice")
+    status, error = save(api, "alice", steps=[{"text": "testswear", "photoId": p}])
+    assert status == 400 and "profanity" in error["message"]
+    assert "recipeId" not in photo_item(api, "alice", p)  # the refused save attached nothing
