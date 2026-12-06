@@ -164,14 +164,15 @@ def check_photo(bucket, user_id, photo_id):
                           Tagging="state=unattached")
     # Status before deleting: if a delete then fails, the retry finds the item decided and
     # deletes again. The other order could strand a pending item with no files.
-    updated = _set_status(user_id, photo_id, verdict)
-    if updated and verdict == "ready" and "recipeId" in updated:
-        # Attached while it was being checked, before these copies existed to be untagged.
+    # If it's no longer pending, another run decided it meanwhile (or it's gone): read where it stands.
+    final = _set_status(user_id, photo_id, verdict) or _item(user_id, photo_id)
+    status = final and final["status"]
+    if verdict == "ready" and status == "ready" and "recipeId" in final:
+        # Saved on a recipe while being checked, so the tag just written on the copies must go
+        # (the API untags only files that exist when it attaches).
         for key in _keys("checked", user_id, photo_id):
             S3.delete_object_tagging(Bucket=bucket, Key=key)
-    if updated is None:
-        updated = _item(user_id, photo_id)  # decided by another run meanwhile, or gone
-    _discard(bucket, user_id, photo_id, updated and updated["status"])
+    _discard(bucket, user_id, photo_id, status)
 
 
 def handler(event, context):

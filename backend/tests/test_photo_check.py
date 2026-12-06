@@ -109,6 +109,22 @@ def test_a_photo_attached_while_it_was_checked_gets_untagged_copies(aws, monkeyp
     assert tags(CHECKED_FULL) == tags(CHECKED_THUMB) == []
 
 
+def test_a_run_that_loses_to_another_keeps_an_attached_photos_copies_untagged(aws, monkeypatch):
+    # Two uploads of the full image (a reused ticket) start two checks. The other one approves
+    # first and the photo is saved on a recipe; this run's copies must not bring the expiry tag back.
+    def labels(image):
+        check.TABLE.update_item(Key=ITEM_KEY, UpdateExpression="SET #s = :s, recipeId = :r",
+                                ExpressionAttributeNames={"#s": "status"},
+                                ExpressionAttributeValues={":s": "ready", ":r": "recipe-1"})
+        return []
+    monkeypatch.setattr(check, "detect_labels", labels)
+    upload()
+    check.handler(event(), None)
+    assert status() == "ready"
+    assert sorted(keys()) == [CHECKED_FULL, CHECKED_THUMB]
+    assert tags(CHECKED_FULL) == tags(CHECKED_THUMB) == []
+
+
 @pytest.mark.parametrize("earlier", ["ready", "rejected"])
 def test_a_late_upload_with_a_reused_ticket_is_deleted_unchecked(aws, monkeypatch, earlier):
     monkeypatch.setattr(check, "detect_labels", never_called)
