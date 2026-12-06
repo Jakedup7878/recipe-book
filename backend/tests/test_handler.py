@@ -21,6 +21,31 @@ def test_profile_created_on_first_call(api):
     assert me["displayName"] == "Alice W"
 
 
+def test_new_accounts_have_already_seen_the_photos_announcement(api):
+    status, me = call(api, "GET /me", "alice")
+    assert status == 200 and me["seen"] == ["photos-announcement"]
+
+
+def test_older_accounts_have_not(api):
+    api.TABLE.put_item(Item={"pk": "USER#olga", "sk": "PROFILE", "userId": "olga", "email": "olga@example.com",
+                             "displayName": "Olga", "createdAt": "2026-01-01T00:00:00+00:00"})
+    status, me = call(api, "GET /me", "olga")
+    assert status == 200 and me["seen"] == []
+
+
+def test_marking_a_note_seen_is_saved_and_repeatable(api):
+    api.TABLE.put_item(Item={"pk": "USER#olga", "sk": "PROFILE", "userId": "olga", "email": "olga@example.com",
+                             "displayName": "Olga", "createdAt": "2026-01-01T00:00:00+00:00"})
+    for _ in range(2):
+        status, me = call(api, "PUT /me/seen/{note}", "olga", note="photos-announcement")
+        assert status == 200 and me["seen"] == ["photos-announcement"]
+    assert call(api, "GET /me", "olga")[1]["seen"] == ["photos-announcement"]
+
+
+def test_unknown_notes_are_refused(api):
+    assert call(api, "PUT /me/seen/{note}", "alice", note="anything")[0] == 400
+
+
 def test_appearance_preferences_are_saved_to_the_account(api):
     assert call(api, "GET /me", "alice")[1]["preferences"] is None
     prefs = {"season": "fall", "mode": "dark", "font": "sans", "textSize": "large",

@@ -91,6 +91,7 @@ ROUTES = [
     ("/me", "GET", True),
     ("/me", "PUT", True),
     ("/me/preferences", "PUT", True),
+    ("/me/seen/{note}", "PUT", True),
     ("/me/recipes", "GET", True),
     ("/recipes", "GET", True),
     ("/recipes", "POST", True),

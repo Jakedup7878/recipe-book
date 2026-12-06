@@ -161,6 +161,7 @@ class Profile(BaseModel):
     email: str
     displayName: str
     familyIds: list[str] = Field(default_factory=list, description="The families this account belongs to.")
+    seen: list[str] = Field(default_factory=list, description="The one-time notes this account has already seen.")
     preferences: Preferences | None = None
     createdAt: str
 
@@ -473,13 +474,21 @@ def upgrade_single_family(item):
         return TABLE.get_item(Key={"pk": item["pk"], "sk": "PROFILE"})["Item"]  # another request upgraded it
 
 
+NOTES = ("photos-announcement", "tour-offer")
+
+
+def profile_view(item):
+    """A stored profile as the API returns it: its string sets as sorted lists."""
+    return {**item, "familyIds": sorted(family_ids(item)), "seen": sorted(item.get("seen") or ())}
+
+
 def get_or_create_profile(claims):
     key = {"pk": f"USER#{claims['sub']}", "sk": "PROFILE"}
     item = TABLE.get_item(Key=key).get("Item")
     if item:
         if "familyId" in item:
             item = upgrade_single_family(item)
-        return {**item, "familyIds": sorted(family_ids(item))}
+        return profile_view(item)
     email = claims.get("email", "")
     # The name chosen on the sign-up page arrives as Cognito's standard `name` claim.
     name = (claims.get("name") or "").strip()[:40]
@@ -492,6 +501,7 @@ def get_or_create_profile(claims):
         "email": email,
         "displayName": name[:40],
         "createdAt": now_iso(),
+        "seen": {"photos-announcement"},  # a new account has nothing to be told is new
     }
     try:
         TABLE.put_item(Item=item, ConditionExpression="attribute_not_exists(pk)")
@@ -499,7 +509,7 @@ def get_or_create_profile(claims):
         if not is_conditional_failure(error):
             raise
         item = TABLE.get_item(Key=key)["Item"]
-    return item
+    return profile_view(item)
 
 
 def acceptable_name(name):
@@ -531,6 +541,19 @@ def update_me(update: ProfileUpdate, profile: Writer):
         TABLE.update_item(Key=key, UpdateExpression="SET displayName = :n",
                           ExpressionAttributeValues={":n": update.displayName})
     return {**profile, "displayName": update.displayName}
+
+
+@app.put("/me/seen/{note}", response_model=Profile, tags=["profile"],
+         summary="Remember that this account has seen a one-time note")
+def mark_note_seen(note: str, profile: Writer):
+    if note not in NOTES:
+        raise ApiError(400, "Unknown note.")
+    TABLE.update_item(
+        Key={"pk": profile["pk"], "sk": "PROFILE"},
+        UpdateExpression="ADD seen :one",
+        ExpressionAttributeValues={":one": {note}},
+    )
+    return {**profile, "seen": sorted({*profile["seen"], note})}
 
 
 @app.put("/me/preferences", response_model=Profile, tags=["profile"],
