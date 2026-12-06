@@ -71,10 +71,9 @@
     try {
       const fullCanvas = drawn(bitmap, FULL_MAX_SIDE);
       const thumbCanvas = drawn(bitmap, THUMB_MAX_SIDE);
-      // Browsers that can't encode WebP quietly give back a PNG instead, so check what
-      // came out. Both sizes use the same type, as the upload ticket is for one type.
-      const probe = await toBlob(fullCanvas, "image/webp", QUALITY);
-      const type = probe && probe.type === "image/webp" ? "image/webp" : "image/jpeg";
+      // Always JPEG: the photo check (Rekognition) only reads JPEG and PNG, and every
+      // browser can encode JPEG. Both sizes use it, as the upload ticket is for one type.
+      const type = "image/jpeg";
       const full = await encode(fullCanvas, type, FULL_MAX_BYTES);
       const thumb = await encode(thumbCanvas, type, THUMB_MAX_BYTES);
       return { full, thumb, type, width: fullCanvas.width, height: fullCanvas.height };

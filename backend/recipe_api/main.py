@@ -268,7 +268,7 @@ class CommentList(BaseModel):
 
 class PhotoUpload(BaseModel):
     # SVG is never allowed: it can carry script. The browser re-encodes to one of these two.
-    contentType: Literal["image/jpeg", "image/webp"]
+    contentType: Literal["image/jpeg"]
     width: int = Field(ge=1, le=1600)
     height: int = Field(ge=1, le=1600)
 

@@ -4,7 +4,8 @@ S3 calls this when a `photos/<userId>/<photoId>/full` object lands. The browser 
 thumbnail first, but the function still waits briefly for it. Both images are checked, one
 standard for every photo: a moderation label from REJECT at 80% confidence or more rejects
 the photo, and both objects are deleted. Everything else (alcohol, tobacco, gambling) is
-allowed. A file that isn't a JPEG or WebP is rejected without being sent anywhere.
+allowed. A file that isn't a JPEG is rejected without being sent anywhere (Rekognition reads
+only JPEG and PNG, so photos are JPEG only).
 
 Fail closed: if anything goes wrong the handler raises, the item stays `pending`, and
 Lambda's asynchronous retries run the check again. A photo is never marked `ready` unchecked.
@@ -47,8 +48,8 @@ def parse_key(raw_key):
 
 
 def is_image(data: bytes) -> bool:
-    """JPEG or WebP by its first bytes; the Content-Type the browser sent isn't trusted."""
-    return data[:3] == b"\xff\xd8\xff" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+    """JPEG by its first bytes; the Content-Type the browser sent isn't trusted."""
+    return data[:3] == b"\xff\xd8\xff"
 
 
 def detect_labels(image: bytes) -> list[dict]:

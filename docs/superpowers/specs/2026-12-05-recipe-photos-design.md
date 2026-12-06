@@ -122,7 +122,7 @@ A new recipe has no ID until it's saved, but the author adds photos while writin
 
 | Route | Who | Does |
 |---|---|---|
-| `POST /photos` | Signed in | Checks a new **`upload` rate-limit bucket** (30 per hour per account, **Claude's call**). Creates the PHOTO item as `pending` and returns `photoId` plus two presigned POSTs, each locking the exact key, content type (`image/jpeg` or `image/webp` only; never SVG), a maximum size (full ≤ 3 MB, thumb ≤ 400 KB), the `state=unattached` tag, and a 5-minute expiry. |
+| `POST /photos` | Signed in | Checks a new **`upload` rate-limit bucket** (30 per hour per account, **Claude's call**). Creates the PHOTO item as `pending` and returns `photoId` plus two presigned POSTs, each locking the exact key, content type (`image/jpeg` only; never SVG) (changed while building: Rekognition only reads JPEG and PNG), a maximum size (full ≤ 3 MB, thumb ≤ 400 KB), the `state=unattached` tag, and a 5-minute expiry. |
 | `GET /photos/{photoId}` | The uploader | `{status, thumbUrl}` while editing, for the "Checking…" badge. `thumbUrl` only once uploaded. |
 | `POST /recipes`, `PUT /recipes/{id}` (existing) | Author | Accept `steps: [{text, photoId?}]` and `coverPhotoId`. Validate photo ownership and limits, attach new photos, delete dropped ones. |
 | `GET /recipes/{id}`, `GET /public/recipes/{id}` (existing) | Anyone who can see the recipe | Each step and the cover carry `{photoId, status, thumbUrl, fullUrl, width, height}`. Others get `ready` photos only. The author also gets `pending` and `rejected` so the page can show the badge. URLs are presigned GETs valid for 1 hour. |
@@ -133,7 +133,7 @@ A new recipe has no ID until it's saved, but the author adds photos while writin
 ### 6.5 Moderation Lambda
 
 - Triggered by S3 `ObjectCreated` on keys ending in `/full`.
-- Reads the full image and the thumb. Confirms both are really JPEG or WebP (from their bytes, not the declared type) and within size limits.
+- Reads the full image and the thumb. Confirms both are really JPEG (from their bytes, not the declared type) and within size limits.
 - Calls `DetectModerationLabels` on **both** the full image and the thumb, since the browser makes both and the thumb is what most people see; a photo is ready only if both pass **(Claude's call, from the builder check; about $0.002 per photo instead of $0.001)**.
 - **If the check fails rather than answers** (Rekognition error, throttling, Lambda crash): S3 invokes Lambda asynchronously, so Lambda retries twice on its own. If it still fails, the photo stays `pending` and invisible to everyone but its author, who sees "Still checking" **(Claude's call: fail closed, because a photo can't be screened later the way a person can retype text)**. An alarm on the moderation Lambda's errors is left to the builder.
 - **If Rekognition turns out to be unavailable** on this project's plan when the builder first calls it: keep approach A's flow (the S3 trigger and this Lambda) and have the Lambda check images with the existing Bedrock guardrail, with image filtering turned on, instead **(Claude's call)**. The owner's choice of A was about the experience, which this keeps. **Rejects** at confidence ≥ 80 for the top-level categories Explicit, Non-Explicit Nudity of Intimate Parts, Violence, Visually Disturbing and Hate Symbols. **Ignores** Alcohol, Drugs & Tobacco and Gambling, since wine in a sauce and a beer on the counter are normal in kitchen photos **(Claude's call)**. The builder should test that raw meat, fish heads and similar food photos aren't rejected as "Visually Disturbing", and tune if they are.
@@ -151,7 +151,7 @@ A new recipe has no ID until it's saved, but the author adds photos while writin
 
 ### 6.7 Frontend (`frontend/app.js`, styles)
 
-- **In the browser before upload:** decode with `createImageBitmap`, scale to fit 1600 px and 400 px on the long side, and encode with `canvas.toBlob` as WebP, falling back to JPEG where WebP encoding isn't supported (Safari). Re-encoding drops EXIF, including GPS and orientation, so the image must be drawn in its correct orientation first. If the browser can't decode the file (for example HEIC on desktop Chrome), say "This photo format isn't supported. Try a JPEG." Upload with progress shown.
+- **In the browser before upload:** decode with `createImageBitmap`, scale to fit 1600 px and 400 px on the long side, and encode with `canvas.toBlob` as JPEG at 0.85, once more at 0.7 if still over the size cap (changed while building: Rekognition only reads JPEG and PNG). Re-encoding drops EXIF, including GPS and orientation, so the image must be drawn in its correct orientation first. If the browser can't decode the file (for example HEIC on desktop Chrome), say "This photo format isn't supported. Try a JPEG." Upload with progress shown.
 - **Step editor** as in section 2. The form keeps each step's `photoId` in its own state, so reordering steps carries their photos.
 - **Status polling:** `GET /photos/{photoId}` every 2 s while any photo is `pending`, stopping after 60 s with "Still checking. You can save; it'll appear when it's ready."
 - **Recipe page:** cover at the top; each step's photo under its text; `<dialog>` for full-size. Images have `width`/`height` attributes so the layout doesn't jump, and `loading="lazy"`. Step photos use the thumb in the page and the full image in the dialog **(Claude's call)**.
@@ -172,7 +172,7 @@ A new recipe has no ID until it's saved, but the author adds photos while writin
 - Reordering, inserting and deleting steps keeps each photo with its step.
 - Removing a photo, or a step with a photo, or deleting the recipe, deletes the S3 objects and the PHOTO item.
 - Old recipes with string steps display and edit normally, and are written in the new form only when saved.
-- The moderation handler marks `ready` / `rejected`, rejects a file whose bytes aren't JPEG/WebP, and ignores the Alcohol category.
+- The moderation handler marks `ready` / `rejected`, rejects a file whose bytes aren't JPEG, and ignores the Alcohol category.
 - The `upload` rate limit applies.
 - Infrastructure tests: the media bucket is private, retained, SSL-only, has the lifecycle rule and CORS from the site only; the CSP includes its host; the routes list matches.
 - A photo taken on a phone with location on has no GPS data after upload (check the uploaded file).
@@ -180,7 +180,7 @@ A new recipe has no ID until it's saved, but the author adds photos while writin
 
 ## 8. Left to the builder
 
-The exact lifecycle/TTL mechanics if a simpler equivalent exists; thumb/full ordering in the moderation Lambda; the photo styling in each cookbook style; the local S3 stand-in; JPEG/WebP quality settings; how errors are worded beyond those given above.
+The exact lifecycle/TTL mechanics if a simpler equivalent exists; thumb/full ordering in the moderation Lambda; the photo styling in each cookbook style; the local S3 stand-in; JPEG quality settings; how errors are worded beyond those given above.
 
 ## 9. Later
 

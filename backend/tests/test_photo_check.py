@@ -21,6 +21,7 @@ FULL_KEY = f"photos/{USER}/{PHOTO}/full"
 THUMB_KEY = f"photos/{USER}/{PHOTO}/thumb"
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 20
 WEBP = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"0" * 20
+JPEG2 = b"\xff\xd8\xff\xdb" + b"1" * 20
 ITEM_KEY = {"pk": f"USER#{USER}", "sk": f"PHOTO#{PHOTO}"}
 
 
@@ -64,7 +65,7 @@ def never_called(image):
 
 def test_clean_photo_becomes_ready(aws, monkeypatch):
     monkeypatch.setattr(check, "detect_labels", lambda image: [])
-    upload(full=JPEG, thumb=WEBP)
+    upload(full=JPEG, thumb=JPEG2)
     check.handler(event(), None)
     assert status() == "ready"
     assert sorted(keys()) == [FULL_KEY, THUMB_KEY]
@@ -102,7 +103,7 @@ def test_alcohol_and_low_confidence_are_allowed(aws, monkeypatch, labels):
     assert status() == "ready"
 
 
-def test_a_file_that_is_not_jpeg_or_webp_is_rejected(aws, monkeypatch):
+def test_a_file_that_is_not_a_jpeg_is_rejected(aws, monkeypatch):
     monkeypatch.setattr(check, "detect_labels", never_called)
     upload(full=b"<svg xmlns='http://www.w3.org/2000/svg'></svg>")
     check.handler(event(), None)
@@ -110,8 +111,16 @@ def test_a_file_that_is_not_jpeg_or_webp_is_rejected(aws, monkeypatch):
     assert keys() == []
 
 
-def test_is_image_knows_jpeg_and_webp():
-    assert check.is_image(JPEG) and check.is_image(WEBP)
+def test_a_webp_is_rejected_without_being_checked(aws, monkeypatch):
+    # Rekognition only reads JPEG and PNG, so WebP never gets that far.
+    monkeypatch.setattr(check, "detect_labels", never_called)
+    upload(full=WEBP, thumb=WEBP)
+    check.handler(event(), None)
+    assert status() == "rejected"
+
+
+def test_is_image_accepts_only_jpeg():
+    assert check.is_image(JPEG) and not check.is_image(WEBP)
     assert not check.is_image(b"RIFF\x00\x00\x00\x00WAVE") and not check.is_image(b"")
 
 

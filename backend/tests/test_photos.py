@@ -17,22 +17,22 @@ HOST = "https://recipes-test-media.s3.us-east-2.amazonaws.com"
 
 
 def test_upload_ticket_locks_key_type_size_tag_and_expiry(api):
-    status, ticket = call(api, "POST /photos", "alice", {"contentType": "image/webp", "width": 1600, "height": 1200})
+    status, ticket = call(api, "POST /photos", "alice", {"contentType": "image/jpeg", "width": 1600, "height": 1200})
     assert status == 201
     for part, max_bytes in (("full", 3145728), ("thumb", 409600)):
         assert ticket[part]["url"] == HOST + "/"
         policy = json.loads(base64.b64decode(ticket[part]["fields"]["policy"]))
         conds = policy["conditions"]
         assert {"key": f"photos/alice/{ticket['photoId']}/{part}"} in conds
-        assert ["eq", "$Content-Type", "image/webp"] in conds
+        assert ["eq", "$Content-Type", "image/jpeg"] in conds
         assert ["content-length-range", 1, max_bytes] in conds
         assert ["eq", "$tagging", photos.UNATTACHED_TAGGING] in conds
         expires = datetime.datetime.fromisoformat(policy["expiration"].replace("Z", "+00:00")).timestamp()
         assert abs(expires - (time.time() + 300)) < 10
 
 
-def test_only_jpeg_and_webp_can_be_uploaded(api):
-    for kind in ("image/svg+xml", "image/png", "text/html"):
+def test_only_jpeg_can_be_uploaded(api):
+    for kind in ("image/svg+xml", "image/png", "image/webp", "text/html"):
         assert call(api, "POST /photos", "alice", {**JPEG, "contentType": kind})[0] == 400
     assert call(api, "POST /photos", "alice", JPEG)[0] == 201
 

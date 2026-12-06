@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Regional resources in **us-east-2** only. No Lambda@Edge.
-- Allowed upload types: `image/jpeg` and `image/webp` only (never SVG). Full ≤ 3 MB (3,145,728 bytes), thumb ≤ 400 KB (409,600 bytes). Full image ≤ 1600 px on the long side, thumb ≤ 400 px.
+- Allowed upload types: `image/jpeg` only (never SVG) (changed while building: Rekognition only reads JPEG and PNG). Full ≤ 3 MB (3,145,728 bytes), thumb ≤ 400 KB (409,600 bytes). Full image ≤ 1600 px on the long side, thumb ≤ 400 px.
 - Presigned POST expiry: 5 minutes (300 s). Presigned GET expiry: 1 hour (3600 s).
 - One cover photo, at most one photo per step, at most 12 step photos (13 per recipe). A photo is attached to at most one recipe.
 - Unattached uploads: S3 tag `state=unattached`; lifecycle expiry 2 days; PHOTO item TTL (`expiresAt`) 2 days.
