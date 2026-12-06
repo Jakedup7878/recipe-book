@@ -152,8 +152,7 @@ def test_api_can_use_photo_objects_only_under_the_photos_prefix():
     api = next(r for r in t.find_resources("AWS::Lambda::Function").values()
                if r["Properties"].get("Handler") == "main.handler")["Properties"]
     assert api["Environment"]["Variables"]["MEDIA_BUCKET"] == {"Ref": logical_id}
-    (statement,) = [s for p in t.find_resources("AWS::IAM::Policy").values()
-                    for s in p["Properties"]["PolicyDocument"]["Statement"] if "/photos/*" in str(s)]
+    (statement,) = [s for s in policy_statements(t, "ApiFunction") if "/photos/*" in str(s)]
     assert sorted(statement["Action"]) == ["s3:DeleteObject", "s3:DeleteObjectTagging", "s3:GetObject",
                                            "s3:PutObject", "s3:PutObjectTagging"]
     assert statement["Resource"] == {"Fn::Join": ["", [{"Fn::GetAtt": [logical_id, "Arn"]}, "/photos/*"]]}
@@ -327,6 +326,57 @@ def test_photo_check_runs_on_new_full_images():
             "Filter": {"Key": {"FilterRules": Match.array_with([
                 {"Name": "suffix", "Value": "/full"}, {"Name": "prefix", "Value": "photos/"}])}},
         })]})})
+
+
+def object_grants(t, role_prefix, logical_id):
+    """{object prefix: actions} for a role's S3 object statements in the media bucket."""
+    grants = {}
+    for s in policy_statements(t, role_prefix):
+        resources = s["Resource"] if isinstance(s["Resource"], list) else [s["Resource"]]
+        actions = s["Action"] if isinstance(s["Action"], list) else [s["Action"]]
+        for r in resources:
+            if isinstance(r, dict) and "Fn::Join" in r and r["Fn::Join"][1][0] == {"Fn::GetAtt": [logical_id, "Arn"]}:
+                grants.setdefault(r["Fn::Join"][1][1], set()).update(actions)
+    return grants
+
+
+def test_photo_check_reads_uploads_and_writes_only_checked_copies():
+    t = template()
+    logical_id, _ = media_bucket(t)
+    grants = object_grants(t, "PhotoCheck", logical_id)
+    assert set(grants) == {"/photos/*", "/checked/*"}
+    # Uploads: read, then deleted. Never written.
+    assert "s3:GetObject" in str(grants["/photos/*"]) and "s3:DeleteObject*" in grants["/photos/*"]
+    assert not [a for a in grants["/photos/*"] if a.startswith("s3:Put")]
+    # Checked copies: written with their expiry tag, untagged, deleted. Never read.
+    assert grants["/checked/*"] == {"s3:PutObject", "s3:PutObjectTagging", "s3:DeleteObjectTagging",
+                                    "s3:DeleteObject*"}
+    dynamo = {a for s in policy_statements(t, "PhotoCheck") for a in
+              (s["Action"] if isinstance(s["Action"], list) else [s["Action"]]) if a.startswith("dynamodb:")}
+    assert dynamo == {"dynamodb:GetItem", "dynamodb:UpdateItem"}
+
+
+def test_api_signs_checked_copies_but_cannot_write_them():
+    t = template()
+    logical_id, _ = media_bucket(t)
+    grants = object_grants(t, "ApiFunction", logical_id)
+    assert set(grants) == {"/photos/*", "/checked/*"}
+    assert grants["/checked/*"] == {"s3:GetObject", "s3:DeleteObject", "s3:PutObjectTagging",
+                                    "s3:DeleteObjectTagging"}
+
+
+def test_a_failing_photo_check_raises_an_alarm_in_the_stack_region():
+    t = template()
+    (alarm,) = t.find_resources("AWS::CloudWatch::Alarm").values()
+    props = alarm["Properties"]
+    check_id = next(k for k, r in t.find_resources("AWS::Lambda::Function").items()
+                    if r["Properties"].get("Handler") == "check.handler")
+    assert props["MetricName"] == "Errors" and props["Namespace"] == "AWS/Lambda"
+    assert props["Dimensions"] == [{"Name": "FunctionName", "Value": {"Ref": check_id}}]
+    assert props["Statistic"] == "Sum" and props["Period"] == 300
+    assert props["Threshold"] == 1 and props["ComparisonOperator"] == "GreaterThanOrEqualToThreshold"
+    assert props["EvaluationPeriods"] == 1 and props["TreatMissingData"] == "notBreaching"
+    assert "AlarmActions" not in props  # see docs/operations.md: it's checked in the console
 
 
 def test_photo_check_may_call_rekognition():

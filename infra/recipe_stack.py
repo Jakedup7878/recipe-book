@@ -20,6 +20,7 @@ from aws_cdk import (
     aws_certificatemanager as acm,
     aws_cloudfront as cloudfront,
     aws_cloudfront_origins as origins,
+    aws_cloudwatch as cloudwatch,
     aws_cognito as cognito,
     aws_dynamodb as dynamodb,
     aws_iam as iam,
@@ -43,7 +44,7 @@ API_SOURCE = ROOT / "backend" / "recipe_api"
 MAIL_FORWARDER_SOURCE = ROOT / "backend" / "mail_forwarder"
 MAIL_RETENTION_DAYS = 365  # raw support mail and DMARC reports in the mail bucket
 PHOTO_CHECK_SOURCE = ROOT / "backend" / "photo_check"
-METRICS_REPORT_SOURCE =ROOT / "backend" / "metrics_report"
+METRICS_REPORT_SOURCE = ROOT / "backend" / "metrics_report"
 # Content filter strengths for the guardrail backend/recipe_api/moderation.py uses. Tried
 # before use on cooking language ("kill the heat", "butcher the chicken") and on harmful
 # samples; see docs/operations.md before changing them.
@@ -311,13 +312,32 @@ class RecipeBookStack(Stack):
         media_bucket.add_event_notification(
             s3.EventType.OBJECT_CREATED, s3n.LambdaDestination(photo_check),
             s3.NotificationKeyFilter(prefix="photos/", suffix="/full"))
-        media_bucket.grant_read(photo_check)
-        media_bucket.grant_delete(photo_check)
-        table.grant(photo_check, "dynamodb:UpdateItem")
+        # It reads uploads (List comes with the read grant, so a missing thumb is a 404 to wait
+        # for, not a 403) and deletes them once the photo is decided. Only it writes checked/
+        # copies: PutObject with their expiry tag, and the tag's removal if the photo was
+        # attached during the check. No upload ticket can write there (each pins its photos/ key).
+        media_bucket.grant_read(photo_check, "photos/*")
+        media_bucket.grant_delete(photo_check, "photos/*")
+        media_bucket.grant_delete(photo_check, "checked/*")
+        photo_check.add_to_role_policy(iam.PolicyStatement(
+            actions=["s3:PutObject", "s3:PutObjectTagging", "s3:DeleteObjectTagging"],
+            resources=[media_bucket.arn_for_objects("checked/*")]))
+        table.grant(photo_check, "dynamodb:GetItem", "dynamodb:UpdateItem")
         # Rekognition's actions don't take a resource ARN, hence "*". Only detect_labels() in
         # check.py uses it; if swapped for the Bedrock guardrail, replace this statement.
         photo_check.add_to_role_policy(iam.PolicyStatement(
             actions=["rekognition:DetectModerationLabels"], resources=["*"]))
+        # Each failed run (Rekognition down, a thumb that never came) leaves a photo "Checking…"
+        # until a retry works. No action is attached: see docs/operations.md for where to look.
+        cloudwatch.Alarm(
+            self, "PhotoCheckErrors",
+            alarm_description="The photo check failed; a photo may be stuck as Checking. See docs/operations.md.",
+            metric=photo_check.metric_errors(period=Duration.minutes(5), statistic="Sum"),
+            threshold=1,
+            evaluation_periods=1,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+        )
 
         # ---- Accounts: Cognito user pool, used by the site's own sign-in pages ----
         # Keep the password policy in sync with backend/local_dev.py and frontend/app.js.
@@ -411,12 +431,16 @@ class RecipeBookStack(Stack):
         table.grant_read_write_data(api_function)
         api_function.add_to_role_policy(iam.PolicyStatement(
             actions=["bedrock:ApplyGuardrail"], resources=[guardrail.attr_guardrail_arn]))
-        # Photo keys all start with photos/; the API signs uploads and views and moves the
-        # attached/unattached tag, nothing else in the bucket.
+        # Uploads are under photos/: the API signs uploads (PutObject) and the author's preview,
+        # moves the attached/unattached tag and deletes. Checked copies are under checked/: the
+        # API signs views, moves the tag and deletes, but can't write them (only PhotoCheck can).
         api_function.add_to_role_policy(iam.PolicyStatement(
             actions=["s3:PutObject", "s3:PutObjectTagging", "s3:GetObject", "s3:DeleteObject",
                      "s3:DeleteObjectTagging"],
             resources=[media_bucket.arn_for_objects("photos/*")]))
+        api_function.add_to_role_policy(iam.PolicyStatement(
+            actions=["s3:GetObject", "s3:DeleteObject", "s3:PutObjectTagging", "s3:DeleteObjectTagging"],
+            resources=[media_bucket.arn_for_objects("checked/*")]))
         # Without ListBucket, S3 answers 403 instead of 404 for a missing key, and the API
         # checks "has the thumbnail arrived yet?" that way. No prefix condition: s3:prefix only
         # exists on list requests, so it would not apply to HeadObject. The bucket holds nothing
