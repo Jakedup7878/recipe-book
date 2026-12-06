@@ -789,7 +789,7 @@ async function recipeView(id) {
         h("section", { class: "card" },
           h("h2", { text: "Steps" }),
           recipe.steps.length
-            ? h("ol", { class: "steps" }, recipe.steps.map((step) => h("li", { text: step })))
+            ? h("ol", { class: "steps" }, recipe.steps.map((step) => h("li", { text: step.text })))
             : h("p", { class: "muted", text: "None yet." })))),
     // Nobody else can see a draft, so there's nothing to comment on yet.
     isDraft ? null : h("section", { class: "card" },
@@ -798,6 +798,158 @@ async function recipeView(id) {
       commentForm),
   );
 }
+
+// ---------- photos on the recipe form ----------
+
+const MAX_STEP_PHOTOS = 12;
+const PHOTO_POLL_MS = 2000;
+const PHOTO_POLL_LIMIT_MS = 60000;
+const STILL_UPLOADING = "A photo is still uploading. Wait for it to finish, then save.";
+
+// A photo already on the server, as the form tracks it. owned is false: its preview is a
+// real URL, not an object URL we made, so there's nothing to revoke.
+function savedPhoto(photo) {
+  if (!photo) return null;
+  return { photoId: photo.photoId, status: photo.status || "ready", previewUrl: photo.thumbUrl || photo.fullUrl || null,
+           uploading: false, progress: 1, owned: false, slow: false };
+}
+
+// Object URLs hold the picture in memory until revoked, so every removal or replacement does.
+function releasePhoto(photo) {
+  if (photo?.owned && photo.previewUrl) URL.revokeObjectURL(photo.previewUrl);
+}
+
+// One photo box (the cover, or one step's picture): add / replace / remove, the upload and
+// the wait for the photo check. slot.photo is what the form saves. onChange is called when
+// a photo appears, goes or finishes uploading, so the form can refresh its save buttons.
+// Each upload works on its own photo object and stops if the slot no longer holds it
+// (removed or replaced meanwhile), so a late answer can't touch the wrong photo.
+function photoSlot(initial, { addLabel = "Add photo", alt, canAdd = () => true, onChange = () => {} }) {
+  const slot = { photo: savedPhoto(initial), error: "" };
+  const body = h("div", { class: "photo-body" });
+  const input = h("input", { type: "file", accept: "image/*", hidden: true,
+    onchange: () => {
+      const file = input.files[0];
+      input.value = "";  // so picking the same file again still counts as a change
+      if (file) startUpload(file);
+    } });
+  slot.node = h("div", { class: "photo-slot" }, input, body);
+  let progressBar = null;
+
+  const remove = () => {
+    releasePhoto(slot.photo);
+    slot.photo = null;
+    slot.error = "";
+    slot.redraw();
+    onChange();
+  };
+
+  slot.redraw = () => {
+    const photo = slot.photo;
+    progressBar = null;
+    const parts = [];
+    if (slot.error) parts.push(h("p", { class: "photo-error", role: "alert", text: slot.error }));
+    if (photo) {
+      const rejected = photo.status === "rejected";
+      parts.push(h("div", { class: rejected ? "photo-box rejected" : "photo-box" },
+        photo.previewUrl ? h("img", { src: photo.previewUrl, alt: alt() }) : null,
+        photo.preparing ? h("span", { class: "photo-badge", text: "Preparing…" }) : null,
+        photo.uploading && !photo.preparing ? (progressBar = h("progress", { max: 1, value: photo.progress, "aria-label": "Upload progress" })) : null,
+        !photo.uploading && photo.status === "pending" ? h("span", { class: "photo-badge", text: "Checking…" }) : null));
+      if (rejected) parts.push(h("p", { class: "photo-error", role: "alert", text: "This photo isn't allowed" }));
+      if (photo.slow && photo.status === "pending") {
+        parts.push(h("p", { class: "hint", text: "Still checking. You can save; it'll appear when it's ready." }));
+      }
+      parts.push(h("div", { class: "row" },
+        rejected ? null : h("button", { type: "button", class: "secondary", text: "Replace photo", disabled: photo.uploading,
+                                         onclick: () => input.click() }),
+        h("button", { type: "button", class: "secondary", text: rejected ? "✕" : "Remove photo", "aria-label": "Remove photo",
+                      disabled: photo.uploading, onclick: remove })));
+    } else {
+      parts.push(h("button", { type: "button", class: "secondary", text: addLabel, disabled: !canAdd(),
+                               onclick: () => input.click() }));
+    }
+    body.replaceChildren(...parts);
+  };
+
+  // Resize in the browser, ask the server for upload tickets, send the thumbnail and then
+  // the full photo (the photo check runs when the full one lands), then wait for the check.
+  async function startUpload(file) {
+    releasePhoto(slot.photo);
+    const photo = { photoId: null, status: "pending", previewUrl: null, uploading: true, preparing: true,
+                    progress: 0, owned: true, slow: false };
+    slot.photo = photo;
+    slot.error = "";
+    slot.redraw();
+    onChange();
+    const stale = () => slot.photo !== photo;
+    const fail = (error) => {
+      if (stale()) return;
+      releasePhoto(photo);
+      slot.photo = null;
+      slot.error = error.message || "The photo upload failed. Try again.";
+      slot.redraw();
+      onChange();
+    };
+    try {
+      const prepared = await window.RecipePhotos.prepare(file);
+      if (stale()) return;
+      photo.previewUrl = URL.createObjectURL(prepared.thumb);
+      photo.preparing = false;
+      slot.redraw();
+      const ticket = await api("/photos", { method: "POST",
+        body: { contentType: prepared.type, width: prepared.width, height: prepared.height } });
+      if (stale()) return;
+      photo.photoId = ticket.photoId;
+      const progress = (done, share) => (fraction) => {
+        photo.progress = done + fraction * share;
+        if (!stale() && progressBar) progressBar.value = photo.progress;
+      };
+      await window.RecipePhotos.upload(ticket.thumb, prepared.thumb, progress(0, 0.2));
+      if (stale()) return;
+      await window.RecipePhotos.upload(ticket.full, prepared.full, progress(0.2, 0.8));
+    } catch (error) {
+      return fail(error);
+    }
+    if (stale()) return;
+    photo.uploading = false;
+    slot.redraw();
+    onChange();
+    watch(photo);
+  }
+
+  // Asks every 2 seconds whether the photo check has finished, for up to a minute.
+  async function watch(photo) {
+    const started = Date.now();
+    while (slot.photo === photo && photo.status === "pending") {
+      if (Date.now() - started >= PHOTO_POLL_LIMIT_MS) {
+        photo.slow = true;
+        slot.redraw();
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, PHOTO_POLL_MS));
+      if (slot.photo !== photo) return;
+      try {
+        const info = await api(`/photos/${photo.photoId}`);
+        if (slot.photo !== photo) return;
+        if (info.status !== "pending") {
+          photo.status = info.status;
+          slot.redraw();
+          onChange();
+        }
+      } catch {
+        // A hiccup in the connection: try again at the next tick.
+      }
+    }
+  }
+
+  slot.redraw();
+  if (slot.photo?.status === "pending") watch(slot.photo);
+  return slot;
+}
+
+// The id to save for a slot, or null: a photo the check refused, or one that never made it, isn't saved.
+const savablePhotoId = (slot) => (slot.photo && slot.photo.status !== "rejected" ? slot.photo.photoId : null);
 
 // defaults preselect who can see a new recipe: #/new/family ticks your first
 // family, #/new/family/<familyId> that family.
@@ -810,8 +962,94 @@ async function recipeFormView(id, defaults = {}) {
   description.value = existing?.description || "";
   const ingredients = h("textarea", { required: true, placeholder: "2 cups flour\n1 tsp cinnamon" });
   ingredients.value = lines(existing?.ingredients);
-  const steps = h("textarea", { required: true, placeholder: "Preheat the oven to 350°F.\nWhisk the dry ingredients." });
-  steps.value = lines(existing?.steps);
+  // One state object for the whole steps editor: each row keeps its textarea and photo slot,
+  // so typing never re-renders anything, and moving a step moves its row and state together.
+  const rows = [];
+  const stepList = h("ol", { class: "step-editor" });
+  const cover = photoSlot(existing?.cover, { alt: () => "Photo of the finished dish",
+                                              onChange: () => syncSaveButtons() });
+  const stepPhotoCount = () => rows.filter((row) => row.slot.photo).length;
+  const anyUploading = () => cover.photo?.uploading || rows.some((row) => row.slot.photo?.uploading);
+  const grow = (area) => {
+    area.style.height = "auto";
+    area.style.height = `${area.scrollHeight}px`;
+  };
+  // Numbers, labels and arrow states depend on position, so they're refreshed after any move.
+  const renumber = () => {
+    rows.forEach((row, index) => {
+      row.heading.textContent = `Step ${index + 1}`;
+      row.textarea.setAttribute("aria-label", `Step ${index + 1}`);
+      row.textarea.required = index === 0 && !isDraft;
+      row.textarea.placeholder = index === 0 ? "Preheat the oven to 350°F." : "";
+      row.up.setAttribute("aria-label", `Move step ${index + 1} up`);
+      row.down.setAttribute("aria-label", `Move step ${index + 1} down`);
+      row.remove.setAttribute("aria-label", `Remove step ${index + 1}`);
+      row.up.disabled = index === 0;
+      row.down.disabled = index === rows.length - 1;
+      row.slot.redraw();
+    });
+  };
+  const addStep = (text = "", photo = null, after = rows.length - 1) => {
+    const row = {};
+    row.heading = h("strong", { class: "step-number" });
+    row.textarea = h("textarea", {
+      oninput: () => grow(row.textarea),
+      onpaste: (event) => {
+        const pasted = event.clipboardData?.getData("text") || "";
+        if (!/[\r\n]/.test(pasted)) return;
+        event.preventDefault();
+        const parts = window.RecipePhotos.splitPastedSteps(pasted);
+        if (!parts.length) return;
+        row.textarea.setRangeText(parts[0], row.textarea.selectionStart, row.textarea.selectionEnd, "end");
+        grow(row.textarea);
+        let position = rows.indexOf(row);
+        for (const part of parts.slice(1)) grow(addStep(part, null, position++).textarea);
+        renumber();
+      },
+    });
+    row.textarea.value = text;
+    row.slot = photoSlot(photo, {
+      alt: () => window.RecipePhotos.stepAlt(rows.indexOf(row), row.textarea.value),
+      canAdd: () => stepPhotoCount() < MAX_STEP_PHOTOS,
+      onChange: () => { rows.forEach((other) => other.slot.redraw()); syncSaveButtons(); },
+    });
+    const move = (by) => () => {
+      const button = by < 0 ? row.up : row.down;
+      const index = rows.indexOf(row);
+      const other = rows[index + by];
+      if (!other) return;
+      rows.splice(index, 1);
+      rows.splice(index + by, 0, row);
+      stepList.insertBefore(row.node, by < 0 ? other.node : other.node.nextSibling);
+      renumber();
+      // Moving the row drops focus; put it back on the same arrow (or its partner at the end).
+      (button.disabled ? (by < 0 ? row.down : row.up) : button).focus();
+    };
+    row.up = h("button", { type: "button", class: "secondary", text: "↑", onclick: move(-1) });
+    row.down = h("button", { type: "button", class: "secondary", text: "↓", onclick: move(1) });
+    row.remove = h("button", { type: "button", class: "secondary", text: "✕", onclick: () => {
+      releasePhoto(row.slot.photo);
+      row.slot.photo = null;  // an upload still running for it now sees the photo is gone
+      rows.splice(rows.indexOf(row), 1);
+      row.node.remove();
+      if (!rows.length) addStep();
+      renumber();
+      syncSaveButtons();
+    } });
+    row.node = h("li", { class: "step-row" },
+      h("div", { class: "step-head" }, row.heading,
+        h("span", { class: "step-tools" }, row.up, row.down, row.remove)),
+      row.textarea, row.slot.node);
+    rows.splice(after + 1, 0, row);
+    const next = rows[after + 2];
+    stepList.insertBefore(row.node, next ? next.node : null);
+    return row;
+  };
+  const addStepButton = h("button", { type: "button", class: "secondary", text: "+ Add step", onclick: () => {
+    const row = addStep();
+    renumber();
+    row.textarea.focus();
+  } });
   // Who can see it: Public, or Family plus the families ticked in the picker.
   const inFamily = (familyId) => families.some((f) => f.familyId === familyId);
   const wasFamily = existing?.visibility === "family";
@@ -855,12 +1093,36 @@ async function recipeFormView(id, defaults = {}) {
     onclick: () => (title.reportValidity() ? save(true) : null),
   }) : null;
 
+  // The save buttons wait while a photo uploads (the server would refuse with the same words).
+  const syncSaveButtons = () => {
+    const waiting = Boolean(anyUploading());
+    [publishButton, draftButton].forEach((button) => {
+      if (!button) return;
+      button.disabled = waiting;
+      button.title = waiting ? STILL_UPLOADING : "";
+    });
+  };
+
+  // Fill the steps from the recipe being edited, or start with one empty step.
+  (existing?.steps?.length ? existing.steps : [{ text: "", photo: null }])
+    .forEach((step) => addStep(step.text, step.photo));
+  renumber();
+
   const save = async (asDraft) => {
+    if (anyUploading()) throw new Error(STILL_UPLOADING);
     const familyIds = !asDraft && familyChoice.checked ? picker.picked() : null;
     if (familyIds && !familyIds.length) throw new Error("Tick at least one family, or choose Public.");
+    const stepsBody = [];
+    for (const [index, row] of rows.entries()) {
+      const text = row.textarea.value.trim();
+      const photoId = savablePhotoId(row.slot);
+      if (!text && !photoId) continue;  // an empty step is just dropped
+      if (!text) throw new Error(`Step ${index + 1} has a photo but no text. Add a line of text, or remove the photo.`);
+      stepsBody.push(photoId ? { text, photoId } : { text });
+    }
     const body = {
       title: title.value, description: description.value, ingredients: toLines(ingredients),
-      steps: toLines(steps), visibility: asDraft ? "draft" : familyIds ? "family" : "public", familyIds,
+      steps: stepsBody, coverPhotoId: savablePhotoId(cover), visibility: asDraft ? "draft" : familyIds ? "family" : "public", familyIds,
       ...(submissionId ? { submissionId } : {}),
     };
     let saved;
@@ -871,6 +1133,8 @@ async function recipeFormView(id, defaults = {}) {
       // Already saved (this form's earlier save, or an identical recipe): show that one.
       if (error.status === 409 && error.data?.recipeId) return go(`#/recipe/${error.data.recipeId}`, error.message);
       throw error;
+    } finally {
+      syncSaveButtons();  // whileSaving turns the buttons back on; an upload may have started since
     }
     if (saved) go(`#/recipe/${saved.recipeId}`, asDraft ? "Draft saved. Only you can see it; it's under My recipes." : "");
   };
@@ -886,14 +1150,23 @@ async function recipeFormView(id, defaults = {}) {
     },
       h("label", {}, "Title", title),
       h("label", {}, "Description", h("span", { class: "hint", text: "Optional. A line or two about the dish." }), description),
+      h("div", { class: "field" },
+        h("span", { class: "field-label", text: "Photo of the finished dish (optional)" }),
+        cover.node),
       h("label", {}, "Ingredients", h("span", { class: "hint", text: "One per line." }), ingredients),
-      h("label", {}, "Steps", h("span", { class: "hint", text: "One per line; they're numbered for you." }), steps),
+      h("div", { class: "field" },
+        h("span", { class: "field-label", text: "Steps" }),
+        h("span", { class: "hint", text: "One box per step; they're numbered for you. Paste a list to split it into steps." }),
+        stepList,
+        addStepButton),
       visibility,
       h("div", { class: "row" }, publishButton, draftButton),
       canBeDraft ? h("p", { class: "hint", text: "Not finished? A draft is saved to your account with just a title, " +
                                                  "and only you can see it until you publish it." }) : null,
     ),
   );
+  // Heights can only be measured once the boxes are on the page.
+  rows.forEach((row) => grow(row.textarea));
 }
 
 // ---------- family pages ----------

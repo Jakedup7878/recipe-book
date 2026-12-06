@@ -46,6 +46,12 @@ test("splitPastedSteps splits lines and strips numbering and bullets", () => {
   assert.deepEqual([...splitPastedSteps("")], []);
 });
 
+test("splitPastedSteps keeps decimals and negative numbers that only look like markers", () => {
+  const { splitPastedSteps } = loadPhotos();
+  assert.deepEqual([...splitPastedSteps("1.5 cups flour")], ["1.5 cups flour"]);
+  assert.deepEqual([...splitPastedSteps("-5°C overnight\n2. Bake")], ["-5°C overnight", "Bake"]);
+});
+
 test("stepAlt numbers from one and cuts the text to 100 characters", () => {
   const { stepAlt } = loadPhotos();
   assert.equal(stepAlt(0, "Mix well"), "Step 1: Mix well");

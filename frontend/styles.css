@@ -474,6 +474,26 @@ textarea { min-height: 130px; resize: vertical; }
 
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
+/* Recipe form: the cover photo and the one-box-per-step editor. */
+.field { display: grid; gap: 8px; }
+.field-label { font-weight: 600; font-size: 0.95rem; }
+.step-editor { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.step-row { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 12px; }
+.step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.step-tools { display: flex; gap: 6px; }
+.step-tools button { padding: 4px 10px; min-width: 36px; }
+.step-row textarea { min-height: 70px; resize: none; overflow: hidden; }
+.photo-slot, .photo-body { display: grid; gap: 8px; justify-items: start; }
+.photo-box { position: relative; display: grid; gap: 6px; max-width: 220px; }
+.photo-box img { display: block; max-width: 100%; border-radius: 10px; }
+.photo-box.rejected img { opacity: 0.35; }
+.photo-box progress { width: 100%; }
+.photo-badge {
+  position: absolute; left: 6px; top: 6px; padding: 2px 8px; border-radius: 999px;
+  background: var(--surface); border: 1px solid var(--border); font-size: 0.8rem; font-weight: 600;
+}
+.photo-error { margin: 0; color: var(--danger); font-size: 0.9rem; }
+
 .notice {
   max-width: 1008px;
   margin: 16px auto 0;

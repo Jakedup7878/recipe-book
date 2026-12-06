@@ -24,10 +24,11 @@
   }
 
   // One step per line of pasted text, without the "1." / "2)" / bullet the source added.
+  // The marker must be followed by a space, so "1.5 cups flour" and "-5°C" stay intact.
   function splitPastedSteps(text) {
     return String(text)
       .split(/\r?\n/)
-      .map((line) => line.trim().replace(/^(?:\d+[.)]|[•-])\s*/, "").trim())
+      .map((line) => line.trim().replace(/^(?:\d+[.)]|[•-])\s+/, "").trim())
       .filter(Boolean);
   }
 
