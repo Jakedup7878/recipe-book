@@ -206,6 +206,31 @@ def test_local_photo_upload_round_trip(tmp_path):
         server.stop()
 
 
+def test_local_photos_are_shown_from_checked_copies_and_late_uploads_are_dropped(tmp_path):
+    server = LocalServer(tmp_path)
+    try:
+        token = server.token("alice@example.com", "Recipes4Alice")
+        ticket = start_photo(server, token)
+        thumb, full = jpeg(60, extra=5), jpeg(100, extra=50)
+        send(server, ticket["thumb"], thumb)
+        send(server, ticket["full"], full)
+        photo = server.api("GET", f"/photos/{ticket['photoId']}", token).json()
+        assert photo["thumbUrl"].startswith("/local-media/checked/")
+        assert photo["fullUrl"].startswith("/local-media/checked/")
+        # The same ticket again, after the check: the new files are never shown.
+        assert send(server, ticket["thumb"], jpeg(70)).status_code == 204
+        assert send(server, ticket["full"], jpeg(120)).status_code == 204
+        photo = server.api("GET", f"/photos/{ticket['photoId']}", token).json()
+        assert photo["status"] == "ready"
+        assert server.client.get(photo["thumbUrl"]).content == thumb
+        assert server.client.get(photo["fullUrl"]).content == full
+        uploads = f"/local-media/photos/{photo['thumbUrl'].split('/')[3]}/{ticket['photoId']}"
+        assert server.client.get(f"{uploads}/full").status_code == 404
+        assert not (tmp_path / "media" / "photos").exists() or not any((tmp_path / "media" / "photos").rglob("full"))
+    finally:
+        server.stop()
+
+
 def test_local_tiny_photo_is_rejected(tmp_path):
     server = LocalServer(tmp_path)
     try:

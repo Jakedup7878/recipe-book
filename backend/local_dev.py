@@ -15,7 +15,8 @@ every successful change and loaded back on startup. On the very first run, the
 test accounts in TEST_ACCOUNTS and some sample recipes are created.
 
 Photos are checked in this process instead of by AWS, and saved under media/ in the
-data folder. To see a rejected photo locally, upload an image narrower than 50 pixels.
+data folder (uploads under media/photos/, approved copies under media/checked/, as in the
+real bucket). To see a rejected photo locally, upload an image narrower than 50 pixels.
 
 No email is sent: sign-up and password-reset codes are printed in this
 terminal. In /docs or curl, an `X-Dev-User: someone` header acts as that
