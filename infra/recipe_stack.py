@@ -29,6 +29,7 @@ from aws_cdk import (
     aws_route53_targets as route53_targets,
     aws_s3 as s3,
     aws_s3_deployment as s3deploy,
+    aws_s3_notifications as s3n,
     aws_scheduler as scheduler,
     aws_scheduler_targets as scheduler_targets,
     aws_ses as ses,
@@ -41,7 +42,8 @@ ROOT = Path(__file__).resolve().parent.parent
 API_SOURCE = ROOT / "backend" / "recipe_api"
 MAIL_FORWARDER_SOURCE = ROOT / "backend" / "mail_forwarder"
 MAIL_RETENTION_DAYS = 365  # raw support mail and DMARC reports in the mail bucket
-METRICS_REPORT_SOURCE = ROOT / "backend" / "metrics_report"
+PHOTO_CHECK_SOURCE = ROOT / "backend" / "photo_check"
+METRICS_REPORT_SOURCE =ROOT / "backend" / "metrics_report"
 # Content filter strengths for the guardrail backend/recipe_api/moderation.py uses. Tried
 # before use on cooking language ("kill the heat", "butcher the chicken") and on harmful
 # samples; see docs/operations.md before changing them.
@@ -288,6 +290,33 @@ class RecipeBookStack(Stack):
             allowed_headers=["*"],
             max_age=3600,
         )
+
+        # ---- Photo check: screens each new photo before anyone else can see it ----
+        # Browsers upload the thumb first and the full image second, so the full image
+        # landing is the trigger (see backend/photo_check/check.py).
+        photo_check_logs = logs.LogGroup(self, "PhotoCheckLogs",
+                                         retention=logs.RetentionDays.ONE_MONTH, removal_policy=RemovalPolicy.DESTROY)
+        photo_check = lambda_.Function(
+            self, "PhotoCheck",
+            runtime=LAMBDA_RUNTIME,
+            architecture=lambda_.Architecture.ARM_64,
+            handler="check.handler",
+            code=lambda_.Code.from_asset(str(PHOTO_CHECK_SOURCE), exclude=["__pycache__", "*.pyc"]),
+            memory_size=256,
+            timeout=Duration.seconds(30),  # includes up to ~4 s waiting for the thumb
+            environment={"TABLE_NAME": table.table_name, "MEDIA_BUCKET": media_bucket.bucket_name},
+            log_group=photo_check_logs,
+        )
+        media_bucket.add_event_notification(
+            s3.EventType.OBJECT_CREATED, s3n.LambdaDestination(photo_check),
+            s3.NotificationKeyFilter(prefix="photos/", suffix="/full"))
+        media_bucket.grant_read(photo_check)
+        media_bucket.grant_delete(photo_check)
+        table.grant(photo_check, "dynamodb:UpdateItem")
+        # Rekognition's actions don't take a resource ARN, hence "*". Only detect_labels() in
+        # check.py uses it; if swapped for the Bedrock guardrail, replace this statement.
+        photo_check.add_to_role_policy(iam.PolicyStatement(
+            actions=["rekognition:DetectModerationLabels"], resources=["*"]))
 
         # ---- Accounts: Cognito user pool, used by the site's own sign-in pages ----
         # Keep the password policy in sync with backend/local_dev.py and frontend/app.js.

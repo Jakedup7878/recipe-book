@@ -251,7 +251,7 @@ def test_forwarder_reads_the_address_from_parameter_store_at_run_time():
     assert env["FROM_ADDRESS"] == "support@example.com"
     assert forwarder["Runtime"] == "python3.13" and forwarder["Architectures"] == ["arm64"]
     # The only addresses in the template are the domain's own.
-    assert "@" not in str(t.to_json()).replace("@example.com", "")
+    assert "@" not in str(t.to_json()).replace("@example.com", "").replace("@aws-cdk/aws-s3", "")
     t.has_resource_properties("AWS::IAM::Policy", {"PolicyDocument": Match.object_like({
         "Statement": Match.array_with([Match.object_like({
             "Action": "ssm:GetParameter",
@@ -288,7 +288,7 @@ def test_weekly_report_runs_on_monday_mornings_central_time():
     assert env["REPORT_TO_PARAMETER"] == "/recipe-book/report-to"
     assert env["FROM_ADDRESS"] == "Family Foodie Book reports <reports@example.com>"
     assert env["REPLY_TO_ADDRESS"] == "support@example.com"
-    assert "@" not in str(t.to_json()).replace("@example.com", "")
+    assert "@" not in str(t.to_json()).replace("@example.com", "").replace("@aws-cdk/aws-s3", "")
 
 
 def test_weekly_report_can_only_read_and_send():
@@ -309,3 +309,24 @@ def test_weekly_report_needs_its_parameter():
     t.resource_count_is("AWS::Scheduler::Schedule", 0)
     assert not [r for r in t.find_resources("AWS::Lambda::Function").values()
                 if r["Properties"].get("Handler") == "report.handler"]
+
+
+def test_photo_check_runs_on_new_full_images():
+    t = template()
+    fn = next(r for r in t.find_resources("AWS::Lambda::Function").values()
+              if r["Properties"].get("Handler") == "check.handler")["Properties"]
+    assert fn["Runtime"] == "python3.13" and fn["Architectures"] == ["arm64"]
+    assert set(fn["Environment"]["Variables"]) == {"TABLE_NAME", "MEDIA_BUCKET"}
+    t.has_resource_properties("Custom::S3BucketNotifications", {"NotificationConfiguration": Match.object_like({
+        "LambdaFunctionConfigurations": [Match.object_like({
+            "Events": ["s3:ObjectCreated:*"],
+            "Filter": {"Key": {"FilterRules": Match.array_with([
+                {"Name": "suffix", "Value": "/full"}, {"Name": "prefix", "Value": "photos/"}])}},
+        })]})})
+
+
+def test_photo_check_may_call_rekognition():
+    t = template()
+    t.has_resource_properties("AWS::IAM::Policy", {"PolicyDocument": Match.object_like({
+        "Statement": Match.array_with([Match.object_like({
+            "Action": "rekognition:DetectModerationLabels", "Effect": "Allow", "Resource": "*"})])})})
