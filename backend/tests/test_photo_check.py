@@ -6,6 +6,7 @@ import urllib.parse
 
 import boto3
 import pytest
+from botocore.stub import Stubber
 from moto import mock_aws
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -19,6 +20,8 @@ BUCKET = "recipes-test-media"
 USER, PHOTO = "user-1", "photo-1"
 FULL_KEY = f"photos/{USER}/{PHOTO}/full"
 THUMB_KEY = f"photos/{USER}/{PHOTO}/thumb"
+CHECKED_FULL = f"checked/{USER}/{PHOTO}/full"
+CHECKED_THUMB = f"checked/{USER}/{PHOTO}/thumb"
 JPEG = b"\xff\xd8\xff\xe0" + b"0" * 20
 WEBP = b"RIFF\x10\x00\x00\x00WEBPVP8 " + b"0" * 20
 JPEG2 = b"\xff\xd8\xff\xdb" + b"1" * 20
@@ -52,8 +55,16 @@ def status():
     return check.TABLE.get_item(Key=ITEM_KEY)["Item"]["status"]
 
 
-def upload(full=JPEG, thumb=JPEG):
-    check.TABLE.put_item(Item={**ITEM_KEY, "photoId": PHOTO, "status": "pending"})
+def body(key):
+    return check.S3.get_object(Bucket=BUCKET, Key=key)["Body"].read()
+
+
+def tags(key):
+    return check.S3.get_object_tagging(Bucket=BUCKET, Key=key)["TagSet"]
+
+
+def upload(full=JPEG, thumb=JPEG, **item):
+    check.TABLE.put_item(Item={**ITEM_KEY, "photoId": PHOTO, "status": "pending", **item})
     put(FULL_KEY, full)
     if thumb is not None:
         put(THUMB_KEY, thumb)
@@ -63,12 +74,64 @@ def never_called(image):
     raise AssertionError("detect_labels must not be called")
 
 
-def test_clean_photo_becomes_ready(aws, monkeypatch):
+def test_clean_photo_becomes_ready_as_checked_copies(aws, monkeypatch):
     monkeypatch.setattr(check, "detect_labels", lambda image: [])
     upload(full=JPEG, thumb=JPEG2)
     check.handler(event(), None)
     assert status() == "ready"
-    assert sorted(keys()) == [FULL_KEY, THUMB_KEY]
+    # Only the copies under checked/ (which no upload ticket can write) are left, byte for byte.
+    assert sorted(keys()) == [CHECKED_FULL, CHECKED_THUMB]
+    assert body(CHECKED_FULL) == JPEG and body(CHECKED_THUMB) == JPEG2
+    # Not yet on a recipe, so the copies expire like the upload would have.
+    assert tags(CHECKED_FULL) == tags(CHECKED_THUMB) == [{"Key": "state", "Value": "unattached"}]
+
+
+def test_the_copies_are_the_bytes_that_were_checked(aws, monkeypatch):
+    # A reused ticket replaces the upload mid-check: the copy is still what Rekognition saw.
+    seen = []
+
+    def labels(image):
+        seen.append(image)
+        put(FULL_KEY, JPEG + b" swapped")
+        put(THUMB_KEY, JPEG + b" swapped")
+        return []
+    monkeypatch.setattr(check, "detect_labels", labels)
+    upload(full=JPEG, thumb=JPEG2)
+    check.handler(event(), None)
+    assert seen == [JPEG, JPEG2]
+    assert body(CHECKED_FULL) == JPEG and body(CHECKED_THUMB) == JPEG2
+
+
+def test_a_photo_attached_while_it_was_checked_gets_untagged_copies(aws, monkeypatch):
+    monkeypatch.setattr(check, "detect_labels", lambda image: [])
+    upload(recipeId="recipe-1")
+    check.handler(event(), None)
+    assert tags(CHECKED_FULL) == tags(CHECKED_THUMB) == []
+
+
+@pytest.mark.parametrize("earlier", ["ready", "rejected"])
+def test_a_late_upload_with_a_reused_ticket_is_deleted_unchecked(aws, monkeypatch, earlier):
+    monkeypatch.setattr(check, "detect_labels", never_called)
+    upload(full=JPEG2, thumb=JPEG2)
+    check.TABLE.update_item(Key=ITEM_KEY, UpdateExpression="SET #s = :s", ExpressionAttributeNames={"#s": "status"},
+                            ExpressionAttributeValues={":s": earlier})
+    if earlier == "ready":
+        put(CHECKED_FULL, JPEG)
+        put(CHECKED_THUMB, JPEG)
+    check.handler(event(), None)
+    assert status() == earlier
+    assert sorted(keys()) == ([CHECKED_FULL, CHECKED_THUMB] if earlier == "ready" else [])
+    if earlier == "ready":
+        assert body(CHECKED_FULL) == JPEG
+
+
+def test_rejection_also_removes_checked_copies(aws, monkeypatch):
+    monkeypatch.setattr(check, "detect_labels", lambda image: [{"Name": "Violence", "Confidence": 99}])
+    upload()
+    put(CHECKED_FULL, JPEG)  # e.g. left by an earlier, interrupted run
+    put(CHECKED_THUMB, JPEG)
+    check.handler(event(), None)
+    assert status() == "rejected" and keys() == []
 
 
 @pytest.mark.parametrize("bad", ["full", "thumb"])
@@ -160,12 +223,39 @@ def test_a_failing_check_leaves_the_photo_pending(aws, monkeypatch):
     assert sorted(keys()) == [FULL_KEY, THUMB_KEY]
 
 
-def test_only_updates_photos_that_still_exist(aws, monkeypatch):
-    monkeypatch.setattr(check, "detect_labels", lambda image: [])
+def test_a_photo_with_no_item_is_not_checked_and_its_files_go(aws, monkeypatch):
+    monkeypatch.setattr(check, "detect_labels", never_called)
     put(FULL_KEY, JPEG)
     put(THUMB_KEY, JPEG)
     check.handler(event(), None)
     assert check.TABLE.scan()["Items"] == []
+    assert keys() == []
+
+
+@pytest.mark.parametrize("code", ["InvalidImageFormatException", "InvalidParameterException",
+                                  "ImageTooLargeException"])
+def test_an_image_rekognition_cannot_read_is_rejected(aws, monkeypatch, code):
+    client = boto3.client("rekognition", region_name="us-east-2")
+    stub = Stubber(client)
+    stub.add_client_error("detect_moderation_labels", service_error_code=code, http_status_code=400)
+    monkeypatch.setattr(check, "REKOGNITION", client)
+    upload()
+    with stub:
+        check.handler(event(), None)
+    assert status() == "rejected" and keys() == []
+
+
+@pytest.mark.parametrize("code", ["ThrottlingException", "ProvisionedThroughputExceededException",
+                                  "InternalServerError", "AccessDeniedException"])
+def test_other_rekognition_errors_leave_the_photo_pending_for_a_retry(aws, monkeypatch, code):
+    client = boto3.client("rekognition", region_name="us-east-2")
+    stub = Stubber(client)
+    stub.add_client_error("detect_moderation_labels", service_error_code=code, http_status_code=500)
+    monkeypatch.setattr(check, "REKOGNITION", client)
+    upload()
+    with stub, pytest.raises(Exception):
+        check.handler(event(), None)
+    assert status() == "pending" and sorted(keys()) == [FULL_KEY, THUMB_KEY]
 
 
 def test_keys_of_other_shapes_are_ignored(aws, monkeypatch):

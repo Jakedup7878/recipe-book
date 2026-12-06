@@ -5,9 +5,14 @@ thumbnail first, but the function still waits briefly for it. Both images are ch
 standard for every photo: a moderation label from REJECT at 80% confidence or more rejects
 the photo, and both objects are deleted. Everything else (alcohol, tobacco, gambling) is
 allowed. A file that isn't a JPEG is rejected without being sent anywhere (Rekognition reads
-only JPEG and PNG, so photos are JPEG only).
+only JPEG and PNG, so photos are JPEG only), and so is an image Rekognition says it can't read.
 
-Fail closed: if anything goes wrong the handler raises, the item stays `pending`, and
+An approved photo is copied, the exact bytes that were checked, to `checked/<userId>/<photoId>/`,
+which no upload ticket can write, and the uploads are deleted. The API shows anyone but the
+author only those copies. A ticket stays usable for a few minutes, so a later upload with the
+same ticket is simply deleted: it is never checked or shown.
+
+Fail closed: if anything else goes wrong the handler raises, the item stays `pending`, and
 Lambda's asynchronous retries run the check again. A photo is never marked `ready` unchecked.
 
 The image-screening service is used in exactly one place, detect_labels(). Rekognition is
@@ -32,6 +37,9 @@ TABLE = boto3.resource("dynamodb").Table(os.environ.get("TABLE_NAME", ""))
 REJECT = {"Explicit", "Non-Explicit Nudity of Intimate parts and Kissing", "Violence",
           "Visually Disturbing", "Hate Symbols"}
 MIN_CONFIDENCE = 80
+# Rekognition errors that mean "this image can't be checked", now or ever: the photo is rejected.
+# Any other error (throttling, an outage) is raised, so Lambda retries.
+UNREADABLE = {"InvalidImageFormatException", "InvalidParameterException", "ImageTooLargeException"}
 THUMB_TRIES = 5
 THUMB_WAIT_SECONDS = 1
 
@@ -62,7 +70,13 @@ def judge(full: bytes, thumb: bytes) -> Literal["ready", "rejected"]:
     if not (is_image(full) and is_image(thumb)):
         return "rejected"
     for image in (full, thumb):
-        for label in detect_labels(image):
+        try:
+            labels = detect_labels(image)
+        except ClientError as error:
+            if error.response["Error"]["Code"] in UNREADABLE:
+                return "rejected"
+            raise
+        for label in labels:
             # Checked here as well, so a replacement for detect_labels behaves the same.
             if label["Name"] in REJECT and label["Confidence"] >= MIN_CONFIDENCE:
                 return "rejected"
@@ -94,32 +108,70 @@ def _wait_for_thumb(bucket, key):
     raise RuntimeError(f"thumbnail {key} did not arrive")
 
 
+def _keys(prefix, user_id, photo_id):
+    return [f"{prefix}/{user_id}/{photo_id}/{size}" for size in ("full", "thumb")]
+
+
+def _item(user_id, photo_id):
+    return TABLE.get_item(Key={"pk": f"USER#{user_id}", "sk": f"PHOTO#{photo_id}"},
+                          ConsistentRead=True).get("Item")
+
+
 def _set_status(user_id, photo_id, status):
-    """Only a still-pending photo changes; one whose item expired is not brought back."""
+    """Only a still-pending photo changes; one whose item expired is not brought back.
+    Returns the updated item, or None if it was no longer pending."""
     try:
-        TABLE.update_item(
+        return TABLE.update_item(
             Key={"pk": f"USER#{user_id}", "sk": f"PHOTO#{photo_id}"},
             UpdateExpression="SET #s = :new",
             ConditionExpression="attribute_exists(pk) AND #s = :pending",
             ExpressionAttributeNames={"#s": "status"},
-            ExpressionAttributeValues={":new": status, ":pending": "pending"})
+            ExpressionAttributeValues={":new": status, ":pending": "pending"},
+            ReturnValues="ALL_NEW")["Attributes"]
     except ClientError as error:
         if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
             raise
+        return None
+
+
+def _discard(bucket, user_id, photo_id, status):
+    """Deletes the uploads, never needed once a photo is decided, and the checked copies too
+    unless the photo is ready."""
+    keys = _keys("photos", user_id, photo_id)
+    if status != "ready":
+        keys += _keys("checked", user_id, photo_id)
+    S3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": key} for key in keys]})
 
 
 def check_photo(bucket, user_id, photo_id):
-    prefix = f"photos/{user_id}/{photo_id}"
-    full = _read(bucket, f"{prefix}/full")
+    item = _item(user_id, photo_id)
+    if item is None or item["status"] != "pending":
+        # Already decided (an upload with a reused ticket, or a repeated event), or gone:
+        # nothing is sent to Rekognition, and the late upload is deleted.
+        _discard(bucket, user_id, photo_id, item and item["status"])
+        return
+    full_key, thumb_key = _keys("photos", user_id, photo_id)
+    full = _read(bucket, full_key)
     if full is None:
-        return  # already deleted (a rejected duplicate event, or an expired upload)
-    thumb = _wait_for_thumb(bucket, f"{prefix}/thumb")
+        return  # already deleted (a repeated event)
+    thumb = _wait_for_thumb(bucket, thumb_key)
     verdict = judge(full, thumb)
-    # Status first: if the delete then fails, the retry finds the objects still there, skips
-    # the (already changed) item, and deletes again. The other order could strand a pending item.
-    _set_status(user_id, photo_id, verdict)
-    if verdict == "rejected":
-        S3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": f"{prefix}/full"}, {"Key": f"{prefix}/thumb"}]})
+    if verdict == "ready":
+        # Exactly the bytes just checked, never a fresh read of the upload keys. Tagged to expire
+        # like an upload until the photo is on a recipe (attaching it removes the tag).
+        for key, data in zip(_keys("checked", user_id, photo_id), (full, thumb)):
+            S3.put_object(Bucket=bucket, Key=key, Body=data, ContentType="image/jpeg",
+                          Tagging="state=unattached")
+    # Status before deleting: if a delete then fails, the retry finds the item decided and
+    # deletes again. The other order could strand a pending item with no files.
+    updated = _set_status(user_id, photo_id, verdict)
+    if updated and verdict == "ready" and "recipeId" in updated:
+        # Attached while it was being checked, before these copies existed to be untagged.
+        for key in _keys("checked", user_id, photo_id):
+            S3.delete_object_tagging(Bucket=bucket, Key=key)
+    if updated is None:
+        updated = _item(user_id, photo_id)  # decided by another run meanwhile, or gone
+    _discard(bucket, user_id, photo_id, updated and updated["status"])
 
 
 def handler(event, context):
