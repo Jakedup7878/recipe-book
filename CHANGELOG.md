@@ -18,16 +18,21 @@ Notable changes to Recipe Book. Newest first.
 - **Up to 30 photo uploads per hour** per account.
 - **Who can see them:** the same people who can see the recipe. A family recipe's photos stay with the family. Deleting a step or a recipe deletes its photos.
 - **Privacy Policy** (now effective December 5, 2026) describes photos, the automatic check and who can see them.
+- **A one-time announcement.** Members who joined before this release see "PHOTOS ARE NOW ABLE TO BE ADDED!" under the notice bar, with **Show me how** (starts the tour) and **Got it**. It shows once per account, on every device, and only to accounts created before the release.
+- **A tour offer for new members.** Accounts created from now on see "New here? Take a quick tour of Family Foodie Book." with **Take the tour** and **Not now**. Existing members who answer the announcement are not asked again.
+- **One note per page view.** The announcement comes first, then the tour offer, then the "New look!" note, which waits until a later visit.
+- **A site tour of five stops:** Home, Write a recipe (three highlights), a sample recipe page, Family and Appearance. The sample recipe is bundled with the site, so it needs no sign-in or network. Exit with the ✕ or Esc at any time. Changing page yourself or reloading ends it. It saves nothing, and the recipe form is read-only only when the tour itself opened it. If a half-written recipe would be left behind, it asks first. **Take the tour** is also in the account menu, so it can be run again.
 
 ### How it works
 
 - **Storage.** A private S3 media bucket (`MediaBucket`, public access blocked, TLS only, kept if the stack is deleted). Keys are `photos/<userId>/<photoId>/full` and `/thumb`. The browser uploads straight to S3 with a presigned POST that pins the key, type, size and a `state=unattached` tag, and views photos through presigned links valid for 1 hour.
 - **The check.** An S3 event runs the `PhotoCheck` Lambda (`backend/photo_check/check.py`), which sends both images to Amazon Rekognition `DetectModerationLabels` (minimum confidence 80). Explicit, Non-Explicit Nudity of Intimate parts and Kissing, Violence, Visually Disturbing and Hate Symbols reject the photo and delete its files. It fails closed: on any error the photo stays pending and the check retries.
 - **Data.** A `PHOTO` item (`USER#<sub>` / `PHOTO#<id>`) with a TTL while unattached. Unattached files are tagged and a lifecycle rule deletes them after 2 days. Recipe `steps` are now `[{text, photoId?}]` with an optional `coverPhotoId`; old string steps are read as `[{text}]` and rewritten when next saved. New routes `POST /photos` and `GET /photos/{photoId}`; a new `upload` rate-limit bucket (30 per hour).
+- **Announcement and tour.** The profile gains a `seen` string set (`backend/recipe_api/main.py`). New profiles are created with `photos-announcement` already seen. `PUT /me/seen/{note}` (in the stack's `ROUTES` list) adds a note; the known notes are `photos-announcement` and `tour-offer`, and any other returns 400. `showNotesIfNeeded` in `frontend/app.js` picks the one note to show. The tour is `frontend/tour.js` (`window.RecipeTour`), with the sample recipe in `frontend/tour/` at `#/tour-sample`. The service-worker cache is now `foodie-shell-v3`. Design: `docs/superpowers/specs/2026-12-05-photos-announcement-and-tour-design.md`.
 - **Local development** serves `/local-media` stand-in routes and runs the check in-process; an image narrower than 50 px is treated as rejected so that path can be tried.
 - **Changed while building:** photos are JPEG only (the spec first allowed other types), because Rekognition reads only JPEG and PNG.
-- **Deploy note:** this adds a bucket, a Lambda and an IAM statement, so the pipeline's diff will show them for approval. Rekognition availability on the plan is confirmed only once deployed and tried.
-- Tests: `backend/tests/test_photos.py`, `test_photo_check.py`, `photos.test.js`, and the photo checks in `infra/tests/test_recipe_stack.py`.
+- **Deploy note:** this adds a bucket, a Lambda and an IAM statement, so the pipeline's diff will show them for approval. Rekognition availability on the plan is confirmed only once deployed and tried. The new route `PUT /me/seen/{note}` is also deployed with it.
+- Tests: `backend/tests/test_photos.py`, `test_photo_check.py`, `photos.test.js`, `tour.test.js`, the photo, announcement and tour checks in `backend/tests/test_frontend.py`, and the photo checks in `infra/tests/test_recipe_stack.py`.
 
 ## 2026-12-03: Security review fixes
 
