@@ -588,19 +588,21 @@ It tags everything `project=recipe-book`.
 
 **Why:** Pinned versions mean the pipeline builds with exactly what was tested locally. The CLI is a Node package, separate from the Python library. `npm ci` installs exactly what the lock file says.
 
-### `infra/tests/test_recipe_stack.py`
-**What:** Synthesizes the app stack and checks six things:
-- the table and user pool are retained;
-- the table keeps 35 days of point-in-time backups and can't be deleted by accident (deletion protection);
-- the table has exactly the two indexes the API queries (`gsi1`, `byAuthor`); CloudFormation can only add one index per deploy, so this flags changes that would add two at once;
-- without a domain, the site uses the CloudFront address;
-- with a domain, both names, the certificate, the redirect function, the DNS records and CORS are set up correctly;
-- with support mail, the mail DNS records sit alongside the unchanged site records; support@ is stored then forwarded and dmarc-reports@ only stored; the rule set is activated; the mail bucket is retained with a 365-day expiry; the forwarder can read only its one parameter; and no address other than the domain's own appears in the template. Without the parameter setting, none of it is created;
-- with the weekly report, the schedule is Monday 8:00 `America/Chicago`. The report can read the table but not write it, can call only `ListUsers` on Cognito, and can query only the API access logs. Its addresses are the domain's own, and nothing is created without its setting.
+### `infra/tests/test_recipe_stack_*.py`, `infra/tests/recipe_stack_helpers.py`
+**What:** Synthesize the app stack and check it, one file per feature:
+- `test_recipe_stack_data.py`: the table and user pool are retained; the table keeps 35 days of point-in-time backups and can't be deleted by accident (deletion protection); the table has exactly the two indexes the API queries (`gsi1`, `byAuthor`). CloudFormation can only add one index per deploy, so this flags changes that would add two at once;
+- `test_recipe_stack_moderation.py`: the content guardrail stays in the Region (classic tier, no cross-Region profile), has the expected filters and word list, and only the API can apply it;
+- `test_recipe_stack_photos.py`: the media bucket is private, retained, encrypted and TLS-only; unattached uploads expire after 2 days; its CORS and the site's content security policy allow photos and nothing more; the API can use objects only under `photos/`, and can sign links to checked copies but not write them;
+- `test_recipe_stack_photo_check.py`: the PhotoCheck Lambda runs on new full images, reads uploads and writes only checked copies, may call Rekognition, and has an alarm in the stack's Region for its errors;
+- `test_recipe_stack_site.py`: without a domain, the site uses the CloudFront address; with a domain, both names, the certificate, the redirect function, the DNS records and CORS are set up correctly; site files are sent with `cache-control: no-cache`, so browsers recheck them on every visit;
+- `test_recipe_stack_mail.py`: with support mail, the mail DNS records sit alongside the unchanged site records; support@ is stored then forwarded and dmarc-reports@ only stored; the rule set is activated; the mail bucket is retained with a 365-day expiry; the forwarder can read only its one parameter; and no address other than the domain's own appears in the template. Without the parameter setting, none of it is created;
+- `test_recipe_stack_weekly_report.py`: with the weekly report, the schedule is Monday 8:00 `America/Chicago`. The report can read the table but not write it, can call only `ListUsers` on Cognito, and can query only the API access logs. Its addresses are the domain's own, and nothing is created without its setting.
 
-Bundling is skipped via CDK context so the tests run fast.
+`recipe_stack_helpers.py` holds only what more than one of these files uses: building the template, the example domain settings, and the IAM and media-bucket lookups. Its name doesn't start with `test_`, so pytest doesn't collect it. Bundling is skipped via CDK context so the tests run fast.
 
-**Why:** Mistakes in infrastructure can be expensive, for example losing data with the wrong removal policy, or a broken domain. These catch them before a deploy.
+The files share the long `test_recipe_stack_` prefix on purpose. pytest runs `backend/tests` and `infra/tests` together, and neither folder has an `__init__.py`, so two test files with the same name (`backend/tests` already has `test_photos.py`) would stop the run.
+
+**Why:** Mistakes in infrastructure can be expensive, for example losing data with the wrong removal policy, or a broken domain. These catch them before a deploy. One file per feature keeps each short enough to read in one sitting.
 
 ### `infra/tests/test_pipeline_stack.py`
 **What:** Checks five things:

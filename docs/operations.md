@@ -140,7 +140,7 @@ Recipes, comments and display names are checked by the `RecipeBook-content` Bedr
 The table holds real data and is RETAINed, so table changes need more care than code changes.
 
 **Adding an index takes two deploys:** the index first, then the code that reads it.
-1. **First push: the index only.** Add it in `infra/recipe_stack.py`, and in `backend/devtools.py` so the tests' table matches; `test_recipe_stack.py` lists the expected indexes. Review the diff: the table should show `[~]` (changed in place), never a replacement. Approve.
+1. **First push: the index only.** Add it in `infra/recipe_stack.py`, and in `backend/devtools.py` so the tests' table matches; `infra/tests/test_recipe_stack_data.py` lists the expected indexes. Review the diff: the table should show `[~]` (changed in place), never a replacement. Approve.
 2. **Wait until the index is `ACTIVE`.** CloudFormation reports success while DynamoDB is still filling the index with existing items ("backfilling"), and until that finishes, any query on it fails. Check with:
 
    ```bash
@@ -160,7 +160,7 @@ Why: on 2026-10-27 the `byAuthor` index and the "My recipes" code shipped in one
 
 ### Restoring the table
 
-The table keeps **35 days of point-in-time recovery** and has **deletion protection**, both set in `infra/recipe_stack.py` and pinned by `test_recipe_stack.py`. Restore when the **data** is wrong or gone: a bad deploy wrote bad items, or something was deleted by mistake. If the site is broken but the data is fine, roll back the code instead.
+The table keeps **35 days of point-in-time recovery** and has **deletion protection**, both set in `infra/recipe_stack.py` and pinned by `infra/tests/test_recipe_stack_data.py`. Restore when the **data** is wrong or gone: a bad deploy wrote bad items, or something was deleted by mistake. If the site is broken but the data is fine, roll back the code instead.
 
 **Know this before you need it** (from a practice restore on 2026-11-30):
 - **A restore always makes a new table.** It can't write over the live one, and the API keeps reading the live one.
