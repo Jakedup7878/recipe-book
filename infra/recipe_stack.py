@@ -499,6 +499,7 @@ class RecipeBookStack(Stack):
             destination_bucket=site_bucket,
             distribution=distribution,
             distribution_paths=["/*"],
+            cache_control=[s3deploy.CacheControl.no_cache()],
         )
 
         CfnOutput(self, "SiteUrl", value=site_url)

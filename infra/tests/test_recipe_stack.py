@@ -384,3 +384,7 @@ def test_photo_check_may_call_rekognition():
     t.has_resource_properties("AWS::IAM::Policy", {"PolicyDocument": Match.object_like({
         "Statement": Match.array_with([Match.object_like({
             "Action": "rekognition:DetectModerationLabels", "Effect": "Allow", "Resource": "*"})])})})
+
+def test_recipe_steps_to_appear_as_steps():
+    (deployment,) = template().find_resources("Custom::CDKBucketDeployment").values()
+    assert deployment["Properties"]["SystemMetadata"] == {"cache-control": "no-cache"}
