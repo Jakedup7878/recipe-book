@@ -14,6 +14,9 @@ Recipes run on moto's in-memory DynamoDB, which is saved to recipes.json after
 every successful change and loaded back on startup. On the very first run, the
 test accounts in TEST_ACCOUNTS and some sample recipes are created.
 
+Photos are checked in this process instead of by AWS, and saved under media/ in the
+data folder. To see a rejected photo locally, upload an image narrower than 50 pixels.
+
 No email is sent: sign-up and password-reset codes are printed in this
 terminal. In /docs or curl, an `X-Dev-User: someone` header acts as that
 user without signing in.
@@ -23,14 +26,17 @@ import argparse
 import importlib
 import json
 import os
+import re
 import shutil
 import sys
+import urllib.parse
 import warnings
 
 import boto3
 import uvicorn
+from botocore.exceptions import ClientError
 from fastapi import Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from moto import mock_aws
 from starlette.concurrency import run_in_threadpool
@@ -41,7 +47,8 @@ from local_cognito import CognitoError, LocalUserPool
 TABLE_NAME = "recipes-local"
 BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DATA_DIR = os.path.join(BACKEND_DIR, ".localdata")
-FRONTEND_DIR = os.path.join(BACKEND_DIR, "..", "frontend")
+PHOTO_CHECK_DIR = os.path.join(BACKEND_DIR, "photo_check")
+FRONTEND_DIR =os.path.join(BACKEND_DIR, "..", "frontend")
 
 # Local-only test accounts, created on the first run: (email, display name, password).
 TEST_ACCOUNTS = [
@@ -116,6 +123,95 @@ def load_snapshot(path):
     return len(items)
 
 
+# ---------- photos ----------
+
+JPEG_FRAME_MARKERS = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}  # the "start of frame" markers carry the size
+MEDIA_KEY = re.compile(r"^photos/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+/(full|thumb)$")
+TINY_PHOTO_WIDTH = 50  # narrower than this is "rejected", so the rejected path can be tried by hand
+
+
+def jpeg_width(data):
+    """The pixel width from a JPEG's frame header, or None if it can't be found. Plain byte reading,
+    so the local server needs no image library."""
+    if data[:2] != b"\xff\xd8":
+        return None
+    pos = 2
+    while pos + 4 <= len(data):
+        if data[pos] != 0xFF:
+            return None
+        marker = data[pos + 1]
+        if marker == 0xFF:  # padding before a marker
+            pos += 1
+        elif marker in JPEG_FRAME_MARKERS:
+            return int.from_bytes(data[pos + 7:pos + 9], "big") if pos + 9 <= len(data) else None
+        elif marker == 0x01 or 0xD0 <= marker <= 0xD9:  # markers with no length
+            pos += 2
+        else:
+            pos += 2 + int.from_bytes(data[pos + 2:pos + 4], "big")
+    return None
+
+
+ORIGINALS = []  # (module, name, original) for everything build_local_app swaps out
+
+
+def undo_swaps():
+    """Puts back the real photo functions. The server never needs this (it runs until the process
+    ends), but tests build several local apps in one process and share these modules with other tests."""
+    while ORIGINALS:
+        module, name, original = ORIGINALS.pop()
+        setattr(module, name, original)
+
+
+def local_detect_labels(image):
+    """Stands in for Rekognition: a very narrow image counts as violent. The browser never
+    enlarges a photo, so a tiny upload is the way to see the rejected path."""
+    width = jpeg_width(image)
+    if width is not None and width < TINY_PHOTO_WIDTH:
+        return [{"Name": "Violence", "Confidence": 99}]
+    return []
+
+
+def save_media(media_dir, bucket):
+    """Makes the files under media_dir match the bucket: adds new objects, removes deleted ones
+    (a rejected or deleted photo must not come back after a restart)."""
+    s3 = boto3.client("s3")
+    keys = set()
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket):
+        for obj in page.get("Contents", []):
+            keys.add(obj["Key"])
+            path = os.path.join(media_dir, *obj["Key"].split("/"))
+            if not os.path.exists(path) or os.path.getsize(path) != obj["Size"]:
+                write_media_file(path, s3.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read())
+    for folder, _, names in os.walk(media_dir):
+        for name in names:
+            path = os.path.join(folder, name)
+            if os.path.relpath(path, media_dir).replace(os.sep, "/") not in keys:
+                os.remove(path)
+
+
+def write_media_file(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(f"{path}.tmp", "wb") as handle:
+        handle.write(data)
+    os.replace(f"{path}.tmp", path)  # never leaves a half-written photo behind
+
+
+def load_media(media_dir, bucket):
+    """Puts the saved photos back into the (empty, in-memory) bucket. Returns how many."""
+    s3 = boto3.client("s3")
+    count = 0
+    for folder, _, names in os.walk(media_dir):
+        for name in names:
+            if name.endswith(".tmp"):
+                continue
+            path = os.path.join(folder, name)
+            key = os.path.relpath(path, media_dir).replace(os.sep, "/")
+            with open(path, "rb") as handle:
+                s3.put_object(Bucket=bucket, Key=key, Body=handle.read(), ContentType="image/jpeg")
+            count += 1
+    return count
+
+
 # ---------- first-run sample data ----------
 
 def seed(app, pool):
@@ -172,6 +268,7 @@ def build_local_app(data_dir=DEFAULT_DATA_DIR, seed_first_run=True, announce=pri
     os.makedirs(data_dir, exist_ok=True)
     snapshot_path = os.path.join(data_dir, "recipes.json")
 
+    media_dir = os.path.join(data_dir, "media")
     devtools.create_table(TABLE_NAME)
     restored = load_snapshot(snapshot_path)
     pool = LocalUserPool(os.path.join(data_dir, "accounts.sqlite3"),
@@ -181,6 +278,12 @@ def build_local_app(data_dir=DEFAULT_DATA_DIR, seed_first_run=True, announce=pri
     main = importlib.reload(sys.modules["main"]) if "main" in sys.modules else importlib.import_module("main")
     main.local_token_verifier = pool.verify_id_token
     app = main.app
+    photos = sys.modules["photos"]  # the module main.py calls, so replacing its functions works everywhere
+    if PHOTO_CHECK_DIR not in sys.path:
+        sys.path.insert(0, PHOTO_CHECK_DIR)
+    check = importlib.import_module("check")  # the photo-check Lambda's code, run in this process
+    devtools.create_media_bucket(photos.MEDIA_BUCKET)
+    load_media(media_dir, photos.MEDIA_BUCKET)
 
     @app.get("/config.json", include_in_schema=False)
     def local_config():
@@ -200,12 +303,69 @@ def build_local_app(data_dir=DEFAULT_DATA_DIR, seed_first_run=True, announce=pri
             return JSONResponse({"__type": "SerializationException", "message": "Body must be JSON."},
                                 status_code=400)
 
+    # A browser can't upload to moto running inside this process, so signed uploads and
+    # downloads are swapped for same-origin routes. `issued` holds the keys POST /photos has
+    # handed out and each one's size cap, standing in for what the real signed policy pins.
+    issued = {}
+
+    def local_presign_upload(key, content_type, max_bytes):
+        issued[key] = max_bytes
+        return {"url": "/local-media", "fields": {"key": key, "Content-Type": content_type,
+                                                  "tagging": photos.UNATTACHED_TAGGING}}
+
+    # The photo check runs in this process, against the same fake S3 and table, with the
+    # Rekognition call replaced by a stand-in.
+    swaps = [(photos, "presign_upload", local_presign_upload),
+             (photos, "presign_download", lambda key: f"/local-media/{key}"),
+             (check, "S3", boto3.client("s3")),
+             (check, "TABLE", boto3.resource("dynamodb").Table(TABLE_NAME)),
+             (check, "detect_labels", local_detect_labels)]
+    undo_swaps()  # a second app in the same process must not remember the first one's originals
+    for module, name, replacement in swaps:
+        ORIGINALS.append((module, name, getattr(module, name)))
+        setattr(module, name, replacement)
+
+    @app.post("/local-media", include_in_schema=False)
+    async def local_media_upload(request: Request):
+        """Takes the same form fields the real presigned POST takes, and refuses what its policy would."""
+        form = await request.form()
+        key, upload = form.get("key"), form.get("file")
+        if (key not in issued or form.get("Content-Type") != "image/jpeg"
+                or form.get("tagging") != photos.UNATTACHED_TAGGING or not hasattr(upload, "read")):
+            return JSONResponse({"message": "That upload was not agreed to by the API."}, status_code=400)
+        data = await upload.read()
+        if not 1 <= len(data) <= issued[key]:
+            return JSONResponse({"message": "That file is empty or too large."}, status_code=400)
+
+        def store():
+            boto3.client("s3").put_object(Bucket=photos.MEDIA_BUCKET, Key=key, Body=data, ContentType="image/jpeg",
+                                          Tagging="state=unattached")
+            write_media_file(os.path.join(media_dir, *key.split("/")), data)
+            if key.endswith("/full"):  # S3 would tell the Lambda about this object
+                event = {"Records": [{"s3": {"bucket": {"name": photos.MEDIA_BUCKET},
+                                             "object": {"key": urllib.parse.quote_plus(key)}}}]}
+                try:
+                    check.handler(event, None)
+                except Exception as error:  # like the real one: the photo just stays pending
+                    announce(f"Photo check did not finish for {key}: {error}")
+        await run_in_threadpool(store)
+        return Response(status_code=204)
+
+    @app.get("/local-media/{key:path}", include_in_schema=False)
+    def local_media_download(key: str):
+        try:
+            body = boto3.client("s3").get_object(Bucket=photos.MEDIA_BUCKET, Key=key)["Body"].read()
+        except ClientError:
+            return JSONResponse({"message": "Not found."}, status_code=404)
+        return Response(body, media_type="image/jpeg")
+
     @app.middleware("http")
     async def save_after_changes(request: Request, call_next):
         response = await call_next(request)
         if (request.method in ("POST", "PUT", "DELETE") and response.status_code < 400
                 and request.url.path != "/local-cognito"):
             await run_in_threadpool(save_snapshot, snapshot_path)
+            await run_in_threadpool(save_media, media_dir, photos.MEDIA_BUCKET)
         # Browsers re-check every file on each load (a quick "not modified" when unchanged),
         # so an edited app.js or theme.js shows up on the next reload.
         if request.method == "GET":

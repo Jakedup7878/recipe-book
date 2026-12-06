@@ -33,6 +33,7 @@ class LocalServer:
 
     def stop(self):
         self.pool.close()
+        local_dev.undo_swaps()  # other tests use the real photo functions
         self.mock.stop()
 
     def cognito(self, action, body):
@@ -164,3 +165,89 @@ def test_passwords_are_hashed_and_refresh_tokens_can_be_revoked(tmp_path):
     db.close()
     assert stored and all(h.startswith("pbkdf2_sha256$") and "Recipes4" not in h for h in stored)
     assert auth["RefreshToken"] not in tokens
+
+
+def jpeg(width, height=40, extra=0):
+    """The smallest JPEG-shaped bytes the stand-in reads: a start marker and a frame header with the size."""
+    frame = b"\xff\xc0\x00\x0b\x08" + height.to_bytes(2, "big") + width.to_bytes(2, "big") + b"\x01\x01\x11\x00"
+    return b"\xff\xd8" + frame + b"\0" * extra + b"\xff\xd9"
+
+
+def start_photo(server, token, width=100, height=40):
+    ticket = server.api("POST", "/photos", token, json={"contentType": "image/jpeg", "width": width,
+                                                         "height": height})
+    assert ticket.status_code == 201
+    return ticket.json()
+
+
+def send(server, signed, data, **overrides):
+    fields = {**signed["fields"], **overrides}
+    return server.client.post(signed["url"], data=fields, files={"file": ("blob", data, "image/jpeg")})
+
+
+def test_local_photo_upload_round_trip(tmp_path):
+    server = LocalServer(tmp_path)
+    try:
+        token = server.token("alice@example.com", "Recipes4Alice")
+        ticket = start_photo(server, token)
+        assert ticket["full"]["url"].startswith("/local-media")
+        thumb, full = jpeg(60, extra=5), jpeg(100, extra=50)
+
+        assert send(server, ticket["thumb"], thumb).status_code in (200, 201, 204)
+        assert server.api("GET", f"/photos/{ticket['photoId']}", token).json()["status"] == "pending"
+        assert send(server, ticket["full"], full).status_code in (200, 201, 204)
+
+        photo = server.api("GET", f"/photos/{ticket['photoId']}", token).json()
+        assert photo["status"] == "ready"
+        got = server.client.get(photo["thumbUrl"])
+        assert got.status_code == 200 and got.content == thumb and got.headers["content-type"] == "image/jpeg"
+        assert server.client.get(photo["fullUrl"]).content == full
+    finally:
+        server.stop()
+
+
+def test_local_tiny_photo_is_rejected(tmp_path):
+    server = LocalServer(tmp_path)
+    try:
+        token = server.token("alice@example.com", "Recipes4Alice")
+        ticket = start_photo(server, token, width=40)
+        assert send(server, ticket["thumb"], jpeg(60)).status_code in (200, 201, 204)
+        assert send(server, ticket["full"], jpeg(40)).status_code in (200, 201, 204)
+        photo = server.api("GET", f"/photos/{ticket['photoId']}", token).json()
+        assert photo["status"] == "rejected" and photo["thumbUrl"] is None
+    finally:
+        server.stop()
+
+
+def test_local_media_refuses_what_the_real_policy_would(tmp_path):
+    server = LocalServer(tmp_path)
+    try:
+        token = server.token("alice@example.com", "Recipes4Alice")
+        ticket = start_photo(server, token)
+        full = ticket["full"]
+        assert send(server, full, jpeg(100), key="photos/alice/other/full").status_code == 400  # not issued
+        assert send(server, full, jpeg(100), **{"Content-Type": "image/png"}).status_code == 400
+        assert send(server, full, jpeg(100, extra=3 * 1024 * 1024)).status_code == 400  # over the cap
+        assert send(server, ticket["thumb"], jpeg(60, extra=400 * 1024)).status_code == 400
+        assert send(server, full, b"").status_code == 400
+        assert server.client.get(f"/local-media/photos/x/{ticket['photoId']}/full").status_code == 404
+    finally:
+        server.stop()
+
+
+def test_local_photos_survive_a_restart(tmp_path):
+    first = LocalServer(tmp_path)
+    try:
+        token = first.token("alice@example.com", "Recipes4Alice")
+        ticket = start_photo(first, token)
+        send(first, ticket["thumb"], jpeg(60))
+        send(first, ticket["full"], jpeg(100))
+    finally:
+        first.stop()
+    second = LocalServer(tmp_path)
+    try:
+        token = second.token("alice@example.com", "Recipes4Alice")
+        photo = second.api("GET", f"/photos/{ticket['photoId']}", token).json()
+        assert photo["status"] == "ready" and second.client.get(photo["fullUrl"]).content == jpeg(100)
+    finally:
+        second.stop()

@@ -2,6 +2,8 @@
 boto3
 uvicorn==0.54.0
 httpx
+# Lets the local dev server accept the browser's photo upload form (the deployed API never does).
+python-multipart==0.0.34
 pytest==8.4.2
 pyyaml
 moto[dynamodb,s3]==5.1.14
