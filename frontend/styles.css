@@ -520,6 +520,10 @@ textarea { min-height: 130px; resize: vertical; }
 }
 .style-note[hidden] { display: none; }
 .style-note p { flex: 1 1 320px; margin: 0; }
+/* The photos announcement wraps its headline and text in one div so they wrap together. */
+.style-note > div:first-child { flex: 1 1 320px; }
+.style-note > div:first-child p { flex: none; }
+.style-note-title { margin: 0 0 4px; font-size: 1.1rem; line-height: 1.25; }
 .style-note-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
 /* 44px: big enough to tap. (The site's other buttons are 40px; Legacy keeps them as they are.) */
 .style-note-actions :is(a, button) { min-height: 44px; }

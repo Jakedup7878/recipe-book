@@ -285,7 +285,7 @@ async function signOut() {
   const tokens = tokenStore.read();
   tokenStore.clear();
   me = null;
-  showStyleNoteIfNeeded();
+  showNotesIfNeeded();
   go("#/", "You're signed out.");
   // Revoke the refresh token in the background so a copied token can't be used later.
   if (tokens?.refreshToken) cognito("RevokeToken", { Token: tokens.refreshToken }).catch(() => {});
@@ -368,7 +368,82 @@ async function loadMe() {
   me = (await idToken()) ? await api("/me") : null;
   // The account's saved look wins over this device's, so it follows you between devices.
   if (me?.preferences) Theme.save(me.preferences);
-  showStyleNoteIfNeeded();  // runs on every page load and after every sign-in
+  showNotesIfNeeded();  // runs on every page load and after every sign-in
+}
+
+// ---------- the one-time notes ----------
+
+// Three notes can sit under the notice bar, but only one shows at a time: the photos
+// announcement, else the new-member tour offer, else the "new look" note (below).
+// Dismissing the announcement or the offer holds the rest back until the next page load, so
+// prompts don't stack.
+let announcementNote = null;
+let offerNote = null;
+let holdNotes = false;
+
+function showNotesIfNeeded() {
+  const seen = me?.seen || [];
+  let which = null;
+  if (me && !holdNotes) {
+    if (!seen.includes("photos-announcement")) which = "announcement";
+    else if (!seen.includes("tour-offer")) which = "offer";
+  }
+  if (which === "announcement" && !announcementNote) {
+    announcementNote = h("aside", { class: "style-note", "aria-label": "New: recipe photos" },
+      // The wording agreed with the owner (test_photos_announcement_says_exactly_what_was_agreed).
+      h("div", {},
+        h("h2", { class: "style-note-title", text: "PHOTOS ARE NOW ABLE TO BE ADDED!" }),
+        h("p", { text: "Show off the finished dish and snap each step so your family can cook along. Add photos when you write or edit a recipe." })),
+      h("div", { class: "style-note-actions" },
+        h("button", { type: "button", text: "Show me how", onclick: () => dismissAnnouncement(true) }),
+        h("button", { type: "button", text: "Got it", onclick: () => dismissAnnouncement(false) })));
+    notice.after(announcementNote);
+  }
+  if (which === "offer" && !offerNote) {
+    offerNote = h("aside", { class: "style-note", "aria-label": "New here? Take a tour" },
+      h("p", { text: "New here? Take a quick tour of Family Foodie Book." }),
+      h("div", { class: "style-note-actions" },
+        h("button", { type: "button", text: "Take the tour", onclick: () => dismissOffer(true) }),
+        h("button", { type: "button", text: "Not now", onclick: () => dismissOffer(false) })));
+    (announcementNote || notice).after(offerNote);
+  }
+  if (announcementNote) announcementNote.hidden = which !== "announcement";
+  if (offerNote) offerNote.hidden = which !== "offer";
+  showStyleNoteIfNeeded(which === null && !holdNotes);
+}
+
+// Hides the note at once and remembers it locally, so a re-render this session can't bring
+// it back even if the request fails (it then just shows again on a later visit).
+function markSeenLocally(...notes) {
+  holdNotes = true;
+  if (me) me = { ...me, seen: [...new Set([...(me.seen || []), ...notes])].sort() };
+  showNotesIfNeeded();
+}
+
+async function markSeen(note) {
+  try {
+    const profile = await api(`/me/seen/${note}`, { method: "PUT" });
+    if (me && profile?.seen) me = { ...me, seen: profile.seen };
+  } catch { /* shows again next visit */ }
+}
+
+function startTour() {
+  if (window.RecipeTour) window.RecipeTour.start();  // tour.js arrives separately
+}
+
+// Both buttons end the announcement, and for existing members that also covers the tour
+// offer (they aren't new). The two requests go one after the other.
+async function dismissAnnouncement(startingTour) {
+  markSeenLocally("photos-announcement", "tour-offer");
+  if (startingTour) startTour();
+  await markSeen("photos-announcement");
+  await markSeen("tour-offer");
+}
+
+async function dismissOffer(startingTour) {
+  markSeenLocally("tour-offer");
+  if (startingTour) startTour();
+  await markSeen("tour-offer");
 }
 
 // ---------- the one-time "new look" note ----------
@@ -378,8 +453,8 @@ let styleNote = null;  // built the first time it's needed, then shown or hidden
 // Members from before the cookbook styles had the original look, so the first time they
 // come back they're told once, just under the notice bar. It goes away for good once
 // their account holds a style: "Got it" saves the one shown, or they pick one in Appearance.
-function showStyleNoteIfNeeded() {
-  const show = Theme.needsStyleNote(me);
+function showStyleNoteIfNeeded(allowed = true) {
+  const show = allowed && Theme.needsStyleNote(me);
   if (show && !styleNote) {
     styleNote = h("aside", { class: "style-note", "aria-label": "About the new look" },
       // The wording agreed with the owner (test_style_note_says_exactly_what_was_agreed).
@@ -1469,7 +1544,7 @@ function savePreferences(next, statusEl) {
   // What the account holds once the save below lands; the "new look" note reads it, so
   // picking a style (or "Got it") hides the note now rather than after the save.
   me = { ...me, preferences: saved };
-  showStyleNoteIfNeeded();
+  showNotesIfNeeded();
   say("Saving…");
   clearTimeout(preferenceSaveTimer);
   // Wait for a pause so dragging a color picker doesn't send a request per pixel.

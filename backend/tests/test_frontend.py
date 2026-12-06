@@ -182,9 +182,25 @@ def test_style_note_says_exactly_what_was_agreed():
             'You can choose another style, or the old look (Legacy), in Appearance."') in source
     assert '"Open Appearance"' in source and '"Got it"' in source
     note = source.split("function showStyleNoteIfNeeded(")[1]
-    note = note.split("function ")[0]  # up to the next function
+    note = note.split("\nfunction ")[0]  # up to the next function
     # "Got it" saves the style being shown, so it counts as a choice and the note never returns.
     assert "style: Theme.resolvedStyle()" in note and "Theme.needsStyleNote(" in note
+
+
+def test_photos_announcement_says_exactly_what_was_agreed():
+    source = read("app.js")
+    for text in ("PHOTOS ARE NOW ABLE TO BE ADDED!",
+                 "Show off the finished dish and snap each step so your family can cook along. "
+                 "Add photos when you write or edit a recipe.",
+                 "Show me how", "Got it",
+                 "New here? Take a quick tour of Family Foodie Book.", "Take the tour", "Not now"):
+        assert f'"{text}"' in source, text
+    assert 'aria-label": "New: recipe photos"' in source
+    # The announcement's buttons mark both notes seen, one after the other.
+    handler = source.split("async function dismissAnnouncement(")[1].split("\nfunction ")[0].split("\nasync function ")[0]
+    assert "photos-announcement" in handler and "tour-offer" in handler
+    # loadMe shows at most one note, through the one entry point.
+    assert "showNotesIfNeeded();" in source.split("async function loadMe()")[1].split("\n}")[0]
 
 
 def test_going_offline_keeps_you_signed_in():
