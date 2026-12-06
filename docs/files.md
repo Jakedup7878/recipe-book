@@ -75,6 +75,17 @@ These files are uploaded to S3 exactly as they are and served by CloudFront. The
 - **The location feature** only ever stores `north` or `south`. It re-checks quietly when the app opens, and the permission prompt appears only when you turn it on.
 - **Sign-up agreement checkboxes**: two required boxes, "I'm 13 or older and agree to the Terms of Service" and "I've read the Privacy Policy". They're separate because the Terms are an agreement and the Privacy Policy is a notice. `required` makes the browser stop the form. The submit handler checks again with the site's own error message, before calling Cognito. `policyLink()` opens each document in a new tab, so the half-filled form isn't lost, and adds "(opens in a new tab)" for screen readers.
 
+- **Recipe photos in `app.js`.** The recipe form edits steps one at a time: one box per step with **Add photo**, move up / down, and remove, plus a cover photo and **+ Add step**. Pasting several lines into a step splits them into steps (`splitPastedSteps()` in `photos.js`). A chosen photo shows at once with a "Checking…" badge, polled from `GET /photos/<id>` until it's ready or "This photo isn't allowed". The recipe page shows the cover at the top and each step's photo under its text; tapping a photo opens it full-size in a `<dialog>`. Cards show the cover's thumbnail. Photo alt text names the step (`stepAlt()`).
+
+### `frontend/photos.js`
+**What:** The browser side of photo uploads, loaded with `defer` before `app.js` and exposed as `window.RecipePhotos`. `prepare(file)` reads the picked file, turns it upright, shrinks it (longest side 1600 px, thumbnail 400 px) and encodes both as JPEG on a canvas. `upload()` sends one image to its presigned S3 ticket (signed fields first, the file last, with progress); `app.js` asks `POST /photos` for the ticket and sends the thumbnail, then the full image. Also `fitWithin()`, `splitPastedSteps()` and `stepAlt()`.
+
+**Why:**
+- **Resizing in the browser** keeps uploads small and fast and needs no image code on the server.
+- **Redrawing on a canvas drops EXIF**, including GPS location, so nothing about where a photo was taken is uploaded.
+- **JPEG for everything**, because the photo check (Rekognition) reads only JPEG and PNG, and one type keeps the upload ticket simple.
+- **Limits match the API's signed tickets** (3 MB full, 400 KB thumbnail); S3 refuses more. Tested by `backend/tests/photos.test.js`.
+
 ### `frontend/theme.js`
 **What:** The seasonal theme engine, exposed as `window.RecipeTheme`. It reads and saves appearance preferences (in `localStorage`, and in the account when signed in), works out "auto" season from the date and hemisphere, applies `data-season`, `data-style`, `data-mode`, `data-font`, `data-text-size` and `data-decorations` to `<html>`, handles the location-to-hemisphere lookup, and fixes custom accent colors for contrast.
 
@@ -185,7 +196,9 @@ These files are uploaded to S3 exactly as they are and served by CloudFront. The
   - family recipes stay with the family when their author leaves;
   - deleting a recipe deletes its comments.
 
-  **When one of those changes, update the pages and their "Effective" date**; for example, adding photos, SES email, account deletion or payments.
+  - photos are resized and stripped of location data in the browser, checked by Amazon Rekognition, seen only by people who can see the recipe, and deleted with their step or recipe (added 2026-12-05).
+
+  **When one of those changes, update the pages and their "Effective" date**; for example, SES email, account deletion or payments.
 - **Account deletion is by email** for now, because there's no self-service option yet. The Privacy Policy promises an answer within 30 days, and that's a manual job until the "delete my account" feature in [plans/monetization.md](plans/monetization.md) is built.
 - **No inline styles or scripts** (the CSP blocks them), which `test_frontend.py` checks.
 
@@ -205,6 +218,7 @@ Only this folder is packaged into the Lambda function.
 - **Recipes**: create, list feeds, **my recipes** (`GET /me/recipes`), get, update, **share** (`PUT /recipes/{id}/sharing`: public, or a set of your families), delete; with visibility and family checks. A recipe can be saved as a **draft** (`visibility: "draft"`), which only its author sees.
 - **Comments**: list, add, delete.
 - **Families**: create, list mine, invite preview, join, rename, family recipes, leave, rotate the invite code, remove a member (which also rotates the invite code).
+- **Photos**: `POST /photos` (a signed upload ticket for the full image and thumbnail) and `GET /photos/{photoId}` (the caller's own photo, for the "Checking…" poll). Recipes take `steps` as `{text, photoId?}` and an optional `coverPhotoId`; `attach_photos()` checks and attaches a save's new photos, and `delete_photos()` removes the ones a save or delete drops.
 - **Public routes** for signed-out visitors.
 - `handler = Mangum(app)`: the Lambda entry point.
 
@@ -243,6 +257,14 @@ Only this folder is packaged into the Lambda function.
 - **Fails fast**: two tries at most with short timeouts, since a save waits on it. Main decides what a failure means.
 - **A local stand-in.** Without `GUARDRAIL_ID` (tests and the local dev server), the words in `LOCAL_TEST_WORDS` (`testhate`, `testcrime`…) trigger findings, so every code path runs without AWS.
 
+### `backend/recipe_api/photos.py`
+**What:** The S3 and `PHOTO` item side of recipe photos: `photo_key()` and `photo_item_key()`, `presign_upload()` (a presigned POST) and `presign_download()` (a 1-hour link), `new_item()`, `attach()`, `detach()` and `delete()`, `view()` and `views_for()` (which photo links a viewer gets), and `step_list()` (which reads old string steps as `{text}`). `main.py` calls these as `photos.<name>(...)`, so local development can swap them.
+
+**Why:**
+- **Presigned POST with a pinned policy** (exact key, JPEG, size cap, the `state=unattached` tag), so the browser can upload only what the API agreed to, straight to S3.
+- **Attach is idempotent and ordered**: the item is updated first, then the files' tag removed, so a failure leaves files that still expire rather than untagged files nothing would delete. `detach()` undoes it when a save fails.
+- **A photo's item is under its owner**, and `views_for()` shows a non-ready photo only to its uploader. Whether a viewer may see the recipe is decided before this, so no visibility is stored per photo.
+
 ### `backend/recipe_api/ratelimit.py`
 **What:** The fixed-window rate limiter. `LIMITS` holds each bucket's maximum and window, and `check(table, bucket, identity)` does one atomic `ADD` on a counter item and returns a `Decision` (allowed, limit, remaining, retry-after).
 
@@ -251,6 +273,8 @@ Only this folder is packaged into the Lambda function.
 - **An atomic `ADD`** means simultaneous requests can't miscount.
 - **The TTL attribute** (`expiresAt`) lets DynamoDB delete old counters for free.
 - **Kept small and separate** so it's easy to tune and test. See [architecture.md §5](architecture.md#5-rate-limiting-two-layers) for the trade-offs.
+
+- **`upload` bucket**: 30 new photo uploads per account per hour.
 
 ### `backend/recipe_api/requirements.txt`
 **What:** The packages bundled into Lambda: `fastapi`, `mangum`, `pydantic`, at exact versions.
@@ -293,6 +317,22 @@ It emails the totals, as text and a small HTML table, from `reports@` to the inb
 
 ---
 
+## `backend/photo_check/`: the photo check
+
+Its own Lambda, packaged separately from the API.
+
+### `backend/photo_check/check.py`
+**What:** The `PhotoCheck` Lambda. S3 calls `handler()` when a `photos/<userId>/<photoId>/full` file lands. `check_photo()` reads both images (waiting briefly for the thumbnail), `judge()` decides, and the item's status becomes `ready` or `rejected`; a rejected photo's files are deleted. `detect_labels()` is the only place Rekognition (`DetectModerationLabels`, minimum confidence 80) is called.
+
+**Why:**
+- **One standard for every photo**: Explicit, Non-Explicit Nudity of Intimate parts and Kissing, Violence, Visually Disturbing or Hate Symbols at 80% or more rejects. Alcohol, tobacco and gambling are allowed.
+- **JPEG only**, checked from the file's first bytes (the declared type isn't trusted).
+- **Fails closed**: on any error the handler raises, the item stays `pending` and Lambda retries. Nothing is ever `ready` unchecked.
+- **Status before delete**, and only a still-`pending` item changes, so a retry after a half-finished run is safe and an expired item isn't revived.
+- **One swap point**: if Rekognition turns out to be unavailable on the plan, only `detect_labels()` and its IAM statement change.
+
+---
+
 ## `backend/`: local development and shared helpers
 
 ### `backend/local_dev.py`
@@ -306,6 +346,7 @@ It emails the totals, as text and a small HTML table, from `reports@` to the inb
 On the first run it creates three test accounts (alice, bob and carol), sample recipes, and two families, so that alice is in both. Alice's family pie is shared with both of her families, and she has one draft with no steps yet. Flags: `--reset` (wipe local data), `--empty` (no sample data), `--data-dir`, and the `PORT` environment variable.
 
 **Why:**
+- **Photos work locally** with no S3 or Rekognition. Signed uploads and links are swapped for same-origin `/local-media` routes, the photo check runs in the same process against the fake bucket, and photos are saved under `media/` in the data folder. An image **narrower than 50 px counts as rejected** (labeled Violence at 99), so the rejected path can be tried by hand.
 - **Nothing touches AWS.** It's free, works offline, and it's safe to break things.
 - **The site code is unchanged.** Locally, `config.json` points `cognitoEndpoint` at `/local-cognito`, which speaks the same request and response shapes as Cognito.
 - **A JSON snapshot after each write** keeps accounts and recipes between restarts without needing a real database. Rate-limit counters aren't saved.
@@ -367,6 +408,11 @@ On the first run it creates three test accounts (alice, bob and carol), sample r
 **Why:**
 - **Testing through `handler()`** exercises the same path Lambda uses: Mangum, routing, claims from the event and error handlers. That's more realistic than calling functions directly.
 - **A fake clock** is used where order matters. Timestamps have one-second resolution, which once made a test pass by luck.
+
+### `backend/tests/test_photos.py`, `backend/tests/test_photo_check.py`, `backend/tests/photos.test.js`
+**What:** The photo feature's tests: the upload tickets, attaching and detaching, who sees which photo links, old string steps, the rate limit and cleanup (`test_photos.py`); the check's verdicts (every rejecting label, a non-JPEG, a late thumbnail, a failed call staying pending) (`test_photo_check.py`); and the browser helpers for sizing, pasted steps and alt text (`photos.test.js`).
+
+**Why:** The check fails closed and photos must never leak across visibility, so those paths are pinned by tests.
 
 ### `backend/tests/test_moderation.py`
 **What:** `moderation.py` against a fake Bedrock client:
@@ -480,6 +526,8 @@ It tags everything `project=recipe-book`.
 **What:** The whole application stack:
 - **DynamoDB table** (on-demand, TTL, `gsi1`, **RETAIN**, 35 days of point-in-time recovery, deletion protection);
 - **private S3 bucket** for the site;
+- **private S3 media bucket** (`MediaBucket`) for recipe photos: public access blocked, TLS required, **RETAIN**, and a lifecycle rule that deletes files tagged `state=unattached` after 2 days;
+- **PhotoCheck Lambda** (Python 3.13 ARM64, 256 MB, 30 s, one-month logs), triggered by new `photos/…/full` files, with read and delete on the media bucket, `UpdateItem` on the table and `rekognition:DetectModerationLabels`;
 - **CloudFront security-headers policy** (CSP and friends);
 - optional **custom domain**: an imported certificate, the canonical-host CloudFront Function, and Route 53 A/AAAA aliases;
 - **CloudFront distribution** with OAC, HTTPS redirect and `PRICE_CLASS_100`;
@@ -502,7 +550,7 @@ It tags everything `project=recipe-book`.
 - **The guardrail is classic tier, named per stack.** The standard tier sends text across Regions, which this project doesn't allow. The name includes the stack's name, so a beta stack gets its own. The API uses its working version (`DRAFT`), because this stack is the only thing that changes it, through the reviewed pipeline.
 - **15-second Lambda timeout**, up from 10, because a save can now wait on the content check (at most about 6 seconds when it's slow).
 - **`PRICE_CLASS_100`** (North America and Europe edge locations) is the cheapest class and fits the audience.
-- **RETAIN only on data**: the table, the user pool and the mail bucket. Everything else can be rebuilt, so it's deleted with the stack.
+- **RETAIN only on data**: the table, the user pool, the mail bucket and the media bucket. Everything else can be rebuilt, so it's deleted with the stack.
 - **Backups and deletion protection on the table are in code**, though both were first switched on in the console. Settings that live only in the console are lost when the table is replaced or a second copy (beta) is made. Restoring is in operations.md, "Restoring the table".
 - **The domain is optional.** Without `context.domain`, the stack still deploys using the CloudFront address. That's useful for testing and was how the site first launched.
 - **Support mail is optional too**, and needs the domain. CloudFormation can create a receipt rule set but not make it the active one, so an `AwsCustomResource` calls `SetActiveReceiptRuleSet` (and deactivates it on delete). The forwarding address isn't in the stack at all; see `forwarder.py`.

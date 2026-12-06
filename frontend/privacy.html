@@ -25,7 +25,7 @@
   <main class="narrow">
     <article class="card legal">
       <h1>Privacy Policy</h1>
-      <p class="muted">Effective December 3, 2026</p>
+      <p class="muted">Effective December 5, 2026</p>
 
       <div class="legal-summary">
         <h2>The short version</h2>
@@ -34,6 +34,7 @@
           <li>No ads, no tracking, no analytics tools and no cookies. We count totals, such as visitors each week, from our own logs, and never who you are. We never sell your information.</li>
           <li>Public recipes can be seen by anyone. Family recipes can be seen only by the families you share them with. Drafts can be seen only by you.</li>
           <li>What you post is checked automatically before it's saved: public recipes and display names against our community rules, everything else only for content that encourages crime.</li>
+          <li>Photos you add to recipes are shrunk, and their location data removed, in your browser before they're uploaded. Each photo is checked automatically for unsuitable images, and it can be seen by the same people who can see its recipe.</li>
           <li>Email <a href="mailto:support@familyfoodiebook.com">support@familyfoodiebook.com</a> for a copy of your data or to delete your account.</li>
         </ul>
         <p class="muted">This summary is here to help; the full policy below is what applies.</p>
@@ -68,6 +69,7 @@
         <li><strong>Account details:</strong> your email address, and the name you choose to show on your recipes and comments.</li>
         <li><strong>Your password:</strong> your browser sends it straight to our sign-in provider, Amazon Cognito, over an encrypted connection. It never reaches our own servers or database, and we can't see it. Cognito stores it in a protected form, not as plain text.</li>
         <li><strong>What you post:</strong> recipes (titles, descriptions, ingredients, steps and other details you enter) and comments.</li>
+        <li><strong>Photos:</strong> pictures you add to a recipe, as the finished-dish photo or on a step. Your browser makes a smaller copy of each photo (no more than 1600 pixels on its longest side) and a thumbnail, and saves them as JPEG files. Doing this in your browser removes the extra information a phone or camera stores in a photo, including where it was taken, so that information is never uploaded. The smaller copies are what we store, not your original file.</li>
         <li><strong>Families:</strong> the families you create or join, their names, when you joined, who owns each family, and the family's invite code.</li>
         <li><strong>Appearance settings:</strong> your chosen cookbook style, season theme, light or dark mode, font, text size, decorations and accent colors. When you're signed in, these are saved to your account so they follow you between devices.</li>
       </ul>
@@ -89,6 +91,7 @@
         <li>To send emails about your account, such as sign-up confirmation codes and password resets. We don't send marketing email.</li>
         <li>To protect the site and its members: preventing abuse, enforcing our <a href="terms.html">Terms of Service</a>, and investigating problems.</li>
         <li>To check what you post before it's saved. Public recipes, comments on them and display names are checked against our <a href="terms.html#community-rules">community rules</a> and for web links. Family names are checked for content that encourages crime and for web links. Family recipes, drafts and their comments are checked only for content that encourages crime. A computer does this, not a person. If something is refused, it isn't saved and you're told why. We log which rule was involved, but not what you wrote.</li>
+        <li>To check photos before anyone else can see them. A computer, not a person, looks at each photo you upload for unsuitable images, such as nudity, graphic violence or hate symbols. Until the check is done, only you can see the photo. If a photo doesn't pass, it's deleted and you're told it isn't allowed.</li>
         <li>To fix bugs and keep the site working well.</li>
       </ul>
       <p>We don't sell or rent your personal information, share it for advertising, or use your recipes and comments to train artificial-intelligence models.</p>
@@ -99,13 +102,15 @@
         <li><strong>Family recipes</strong> can be seen only by you and the current members of the families you shared them with. You can share a family recipe with one family or several. Members of each family can see which of <em>their own</em> families it's shared with, but not the names of your other families. Only you can see every family it's shared with.</li>
         <li><strong>Comments</strong> can be seen by anyone who can see the recipe they're on, along with your display name. If a family recipe is shared with several families, members of all of them can see all its comments.</li>
         <li><strong>Family member lists</strong> show each member's display name and when they joined. The family's owner can also see its invite code. Anyone who has a family's invite code or link can join that family, so share it only with people you trust.</li>
+        <li><strong>Photos</strong> can be seen by the same people who can see the recipe they're on, and by no one else. Photos on a public recipe can be seen by anyone, and photos on a family recipe only by you and the members of the families it's shared with. Photos are kept in private storage. Your browser is given a temporary link to show a photo, and the link stops working after about an hour. Anyone who can see a photo can save a copy of it, as with anything shown on a screen.</li>
         <li><strong>Your email address</strong> is never shown to other members or visitors.</li>
       </ul>
       <p>If you share a family recipe to the public, it becomes a public recipe that anyone can see. If you leave a family, or the family's owner removes you, recipes you shared with that family stay visible to its members until you stop sharing them with it or delete them.</p>
 
       <h2 id="service-providers">5. Companies that help run the site</h2>
       <p>The site runs on <strong>Amazon Web Services (AWS)</strong>. AWS hosts the website, stores our database, runs sign-in through Amazon Cognito, and sends our account emails. AWS processes information on our behalf and under its own privacy and security commitments. Your information is stored in the United States.</p>
-      <p>The automatic check before posting uses <strong>Amazon Bedrock Guardrails</strong>, an AWS service in the same United States location as the rest of the site. Under AWS's commitments, Amazon Bedrock doesn't store the text it checks or use it to train models.</p>
+      <p>Your recipe photos are stored in a private Amazon S3 storage bucket in the same United States location. The automatic check on each photo uses <strong>Amazon Rekognition</strong>, another AWS service, which looks at the photo and reports whether it contains unsuitable content. We don't use it to identify anyone, and we don't keep what it reports beyond whether the photo passed.</p>
+      <p>The automatic check on text before posting uses <strong>Amazon Bedrock Guardrails</strong>, an AWS service in the same United States location as the rest of the site. Under AWS's commitments, Amazon Bedrock doesn't store the text it checks or use it to train models.</p>
       <p>We may also share information if the law requires it, to protect the safety, rights or property of our members, the public or us, or to investigate fraud or abuse. If the site is ever transferred to someone else, your information would go with it, and the new owner would have to respect this policy or tell you about changes first.</p>
 
       <h2 id="browser-storage">6. Cookies and browser storage</h2>
@@ -122,6 +127,7 @@
       <ul>
         <li><strong>Account, recipes, comments and families:</strong> for as long as your account exists, or until you delete them.</li>
         <li><strong>Recipes and comments you delete:</strong> removed from our database straight away. Deleting a recipe also deletes the comments on it.</li>
+        <li><strong>Photos:</strong> kept until you remove the photo from the recipe or delete the recipe, which deletes its photos. A photo you upload but don't save into a recipe is deleted automatically after about two days. A photo that doesn't pass the check has its image files deleted right away.</li>
         <li><strong>Request and error logs:</strong> deleted automatically after 30 days.</li>
         <li><strong>Abuse-protection counters:</strong> set to expire two minutes after they're created. The database then deletes them automatically, usually within a few days.</li>
         <li><strong>Families:</strong> when the last member leaves, the family and its invite code are deleted.</li>
@@ -131,7 +137,7 @@
       <p>You can do these yourself on the site:</p>
       <ul>
         <li>Change your display name on your profile.</li>
-        <li>Edit or delete your recipes, change who can see them, and delete your comments.</li>
+        <li>Edit or delete your recipes, change who can see them, remove photos, and delete your comments.</li>
         <li>Leave any family.</li>
         <li>Change your appearance settings, or turn location detection off.</li>
       </ul>
@@ -139,7 +145,7 @@
       <ul>
         <li><strong>Get a copy</strong> of the personal information we hold about you.</li>
         <li><strong>Correct</strong> information you can't change yourself, such as your email address.</li>
-        <li><strong>Delete your account.</strong> We'll delete your account, profile, recipes, comments and family memberships. If you own a family, ownership passes to its longest-standing member.</li>
+        <li><strong>Delete your account.</strong> We'll delete your account, profile, recipes, photos, comments and family memberships. If you own a family, ownership passes to its longest-standing member.</li>
       </ul>
       <p>Depending on where you live, privacy laws may also give you the right to object to or limit how we use your information, or to move it to another service. We honor these requests for everyone, wherever you live, and we won't treat you differently for making one. We'll answer within 30 days. We may need to confirm the request comes from you, usually by replying to the email address on your account.</p>
       <p>If you're in the European Economic Area or the United Kingdom, you can also complain to your local data-protection authority, though we'd appreciate the chance to help first.</p>

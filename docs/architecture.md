@@ -70,12 +70,13 @@ All data lives in one table with a generic primary key (`pk`, `sk`) and two glob
 | pk | sk | Item | Key attributes |
 |---|---|---|---|
 | `USER#<sub>` | `PROFILE` | Account profile | `userId`, `email`, `displayName`, `familyIds` (a string set, up to 10), `preferences`, `createdAt` |
-| `RECIPE#<id>` | `META` | Recipe | `title`, `description`, `ingredients`, `steps`, `visibility`, `familyIds` (family-only recipes: a string set, up to 10), `authorId`, `authorName`, `createdAt`, `updatedAt`; `gsi1pk`/`gsi1sk` for public recipes only. `visibility` is `public`, `family` or `draft` |
+| `RECIPE#<id>` | `META` | Recipe | `title`, `description`, `ingredients`, `steps` (a list of `{text, photoId?}`), `coverPhotoId` (optional), `visibility`, `familyIds` (family-only recipes: a string set, up to 10), `authorId`, `authorName`, `createdAt`, `updatedAt`; `gsi1pk`/`gsi1sk` for public recipes only. `visibility` is `public`, `family` or `draft` |
 | `RECIPE#<id>` | `SHARE#<familyId>` | Puts a family-only recipe in one family's feed | `recipeId`, `familyId`, `gsi1pk = FAMILYFEED#<familyId>`, `gsi1sk` (no recipe data) |
 | `RECIPE#<id>` | `COMMENT#<commentId>` | Comment | `text`, `authorId`, `authorName`, `createdAt` |
 | `FAMILY#<id>` | `META` | Family | `name`, `ownerId`, `inviteCode`, `createdAt` |
 | `FAMILY#<id>` | `MEMBER#<sub>` | Membership | `userId`, `displayName`, `joinedAt` |
 | `INVITE#<code>` | `META` | Invite code → family | `familyId` |
+| `USER#<sub>` | `PHOTO#<id>` | An uploaded recipe photo | `photoId`, `ownerId`, `status` (`pending`, `ready` or `rejected`), `contentType`, `width`, `height`, `createdAt`; `recipeId` once attached; `expiresAt` (TTL) only while unattached |
 | `RATE#<bucket>#<identity>` | `W#<window start>` | Rate-limit counter | `count`, `expiresAt` (TTL) |
 
 **The feed index (`gsi1`)** holds the recipe feeds:
@@ -127,7 +128,10 @@ Design notes:
   - Separately, a new recipe identical to one the author already has (ignoring case and spacing) is refused with a 409 and its ID. This reads the author's recipes through `byAuthor`.
   - Comments: the same text from the same person on the same recipe within 10 minutes returns the comment already saved. Comment IDs start with a timestamp, so only the newest comments are read.
   - This was added after a recipe was saved three times on 2026-11-10: the server was starting up (2 seconds), and Publish was tapped three times.
+- **Steps are `{text, photoId?}`, and old recipes still read.** Recipes saved before photos hold plain strings. `step_list()` in `photos.py` reads each as `{text}`, and they're rewritten in the new shape only when next saved, so plain page views never cause writes (the same approach as multi-family sharing).
+- **A photo's item lives under its owner (`USER#<sub>`), not under the recipe.** The recipe stores only photo IDs. The API looks photos up under the recipe author's key, and whether a viewer may see the recipe is decided first, so no visibility is stored per photo (see "Recipe photos" below).
 - **Rate-limit counters expire automatically** through DynamoDB TTL, at no cost.
+- **Unattached photo items expire the same way.** A `PHOTO` item has a TTL `expiresAt` two days out until a recipe save attaches it, which removes the TTL.
 - **Retention.** The table and the Cognito user pool use `RemovalPolicy.RETAIN`: deleting the stack, or a change that would replace them, leaves the real data in place. Everything else is rebuildable and is deleted with the stack.
 - **Backups.** The table has point-in-time recovery (any second of the last 35 days, about 5 minutes behind the present) and deletion protection, both set in `infra/recipe_stack.py`. A restore always makes a new table; how to get data back from it is in [operations.md, "Restoring the table"](operations.md#restoring-the-table).
 
@@ -143,6 +147,9 @@ Design notes:
 | Create a recipe | Any signed-in account. A family recipe must be shared with families you're in (naming them is optional when you're in exactly one). A draft needs only a title; anything shared needs ingredients and steps. Its text must pass the content rules for where it will be shown. A recipe identical to one you already have is refused (409, pointing at it). |
 | Edit, delete, or share a recipe (Share to Public / Share to Family) | Its author. Sharing can add only families the author is in now; families they've left can be kept or removed. |
 | Comment | Anyone who can see the recipe. Nobody comments on a draft. On a public recipe it must pass every content rule and have no web links; on a family recipe, no crime. |
+| Upload a photo | Any signed-in account, up to 30 an hour (the `upload` rate-limit bucket). Only a photo's uploader can see it until it has passed the check. |
+| Add or remove a recipe's photos | Its author, as part of saving the recipe. A photo must be the author's own, not rejected, fully uploaded, and not on another recipe. |
+| See a recipe's photos | Whoever can see the recipe, once a photo is `ready` |
 | Delete a comment | The comment's author, or the recipe's author |
 | Rename a family, make a new invite code, remove a member | The family owner. Removing a member also replaces the invite code in the same transaction, so they can't rejoin with the code they had. Family names are checked for crime and web links. |
 | Leave a family | Any member. Ownership passes to the longest-standing member, and the last one out deletes the family. |
@@ -177,17 +184,55 @@ Design notes:
   - **bandit** checks the production Python for risky patterns.
   - A finding fails the run.
 - **Least privilege**:
-  - The Lambda can only read and write its own table, and call its own content guardrail.
-  - The S3 bucket is private and requires TLS.
+  - The Lambda can only read and write its own table, call its own content guardrail, and sign links for the `photos/` part of the media bucket.
+  - The PhotoCheck Lambda can read and delete in the media bucket, update items in the table, and call Rekognition's `DetectModerationLabels`, nothing else.
+  - The S3 buckets are private and require TLS.
   - In the pipeline, the Synth stage can only assume CDK's read-only *lookup* role. Only the Deploy stage, after approval, can assume the deploy roles.
 - **Privacy**: "follow device location" stores only `north` or `south`, never coordinates. The API refuses any latitude or longitude field.
+
+### Recipe photos
+
+Photos go from the browser straight to S3, so the image bytes never pass through the API or Lambda. The design is in [the spec](superpowers/specs/2026-12-05-recipe-photos-design.md).
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant A as API (Lambda)
+  participant M as S3 (media bucket)
+  participant P as PhotoCheck (Lambda)
+  participant R as Rekognition
+  participant D as DynamoDB
+
+  B->>B: shrink to 1600 px max (thumbnail 400), re-encode as JPEG (drops EXIF and location)
+  B->>A: POST /photos (type, width, height)
+  A->>D: PHOTO item, status pending, TTL 2 days
+  A-->>B: presigned POST for full and thumb
+  B->>M: upload thumb, then full (state=unattached)
+  M->>P: ObjectCreated for photos/<user>/<id>/full
+  P->>R: DetectModerationLabels (min confidence 80)
+  P->>D: status ready or rejected
+  P->>M: rejected: delete both files
+  B->>A: GET /photos/<id> until it is ready
+  B->>A: save the recipe with its photo IDs
+  A->>M: untag the files (no longer unattached)
+  A->>D: set recipeId, remove the TTL
+```
+
+- **Where they live.** A private S3 media bucket (`MediaBucket`): all public access blocked, TLS required, **RETAIN on stack delete**. Keys are `photos/<userId>/<photoId>/full` and `/thumb`. The browser never gets a bucket address to browse; it gets presigned links.
+- **Uploads** are a presigned POST whose policy pins the exact key, `image/jpeg`, a size cap (3 MB full, 400 KB thumbnail) and the `state=unattached` tag, so an upload can only be what the API agreed to. It's valid for 5 minutes.
+- **Downloads** are presigned GET links, valid for 1 hour, signed fresh on every read. The recipe's other viewers get a link only when the photo is `ready`; the uploader may preview their own pending photo's thumbnail.
+- **JPEG only.** Rekognition reads only JPEG and PNG, so the browser re-encodes everything as JPEG. That also drops EXIF, including GPS location, before anything is uploaded. The Lambda checks the file's first bytes too, and doesn't trust the declared type.
+- **The check** (`backend/photo_check/check.py`) runs on the `full` file landing (the thumbnail is uploaded first, and the Lambda waits briefly for it). Both images go to Rekognition; any of Explicit, Non-Explicit Nudity of Intimate parts and Kissing, Violence, Visually Disturbing or Hate Symbols at 80% confidence or more rejects the photo and deletes both files. Alcohol, tobacco and gambling are allowed. **It fails closed:** on any error the item stays `pending`, Lambda retries, and a photo is never marked `ready` unchecked. The page shows "Checking…" until the status changes.
+- **Cleaning up.** An uploaded file carries the tag `state=unattached`, and a bucket lifecycle rule deletes tagged files after 2 days; the `PHOTO` item's TTL goes at the same time. Saving a recipe attaches its photos: the item gets a `recipeId`, loses its TTL, and the tag is removed. If that save then fails, the photos are put back (detached). Photos are deleted when their step or recipe is deleted.
+- **Who can see them.** The same people who can see the recipe. Nothing is stored per photo; the recipe's own visibility check decides first, and photos are then signed for that viewer. Feeds and cards get only the cover's thumbnail.
+- **Swapping the checker.** Rekognition is used in one function, `detect_labels()`. If it turns out to be unavailable on the plan, switching to the Bedrock guardrail changes only that function and its IAM statement.
 
 ## 5. Rate limiting (two layers)
 
 | Layer | Where | Limit | Protects against |
 |---|---|---|---|
 | Overall throttle | API Gateway stage | 50 requests/second steady, 100 burst, shared by everyone | Runaway cost and floods. Requests over the limit are rejected before reaching Lambda. |
-| Per account | Lambda (`ratelimit.py`) | Reads 120/min, writes 30/min, comments 10/min | One account spamming comments or writes |
+| Per account | Lambda (`ratelimit.py`) | Reads 120/min, writes 30/min, comments 10/min, photo uploads 30/hour | One account spamming comments, writes or uploads |
 | Per IP (signed out) | Lambda | 60/min for public reads | Scraping the public feed |
 
 How the per-account limits work: each request does one atomic DynamoDB `UpdateItem … ADD count 1` on the counter item for the current one-minute window. Atomic means simultaneous Lambda invocations can't double-count or miss a request. Over the limit, the API returns **429** with a `Retry-After` header plus `X-RateLimit-Limit` and `X-RateLimit-Remaining`. CORS exposes these headers so the site can show "please wait N seconds".
@@ -255,6 +300,7 @@ Approximate, at today's small scale. Check the AWS pricing pages for exact figur
 | Cognito (Lite) | Monthly active users | Free at this scale |
 | CodePipeline / CodeBuild | Per active pipeline, per build minute | Small; only when you push |
 | ACM certificate | Free | $0 |
+| Recipe photos (S3 media bucket, Rekognition, PhotoCheck Lambda) | S3 storage and requests; Rekognition per image checked (two images per photo; see the Rekognition pricing page for the current rate); Lambda per check | Cents at family scale. Storage grows with photos and is never expired once a photo is in a recipe. |
 | SES (support@ receiving and forwarding) | $0.10 per 1,000 received plus $0.09 per 1,000 256 KB chunks; $0.10 per 1,000 forwarded | Cents |
 | Weekly metrics email | Logs Insights per GB scanned (a week of access logs is far below 1 GB); one Lambda run, one table scan and one email a week | A fraction of a cent per week |
 | Domain registration | Paid to the outside registrar | Yearly |
@@ -291,3 +337,4 @@ A record of the less obvious choices, so future changes start from the reasoning
 | 22 | Duplicate submissions stopped by a per-form ID that becomes the recipe ID (uuid5), plus an identical-content check, rather than only disabling the button | Disabling the button can't stop a retry after a dropped connection or a second tab. A deterministic ID makes the database's own `attribute_not_exists` condition the referee, so even simultaneous copies save once. | People want deliberate copies of a recipe (add a "Duplicate" button that changes the title). |
 | 23 | Visitors counted as distinct IPs in the API access logs the site already keeps, in a weekly email of totals only, rather than an analytics service | No cookies, no third-party script, no CSP change, and nothing about anyone leaves AWS. The Privacy Policy says so. The price: it's an estimate (shared networks count once), and only visits that load the app are seen. | You need page-level or referrer numbers: count them from CloudFront logs, still as totals. |
 | 24 | Cookbook styles as one file per style, all linked on every page and scoped by `data-style`, rather than one stylesheet for all styles, swapping a single file in and out, or different page layouts per style | The owner's choice of a file per style: each reads on its own, which suits learning from it. Linking all three means no flash of the wrong look while a file loads, and Appearance can preview every style at once. The price is about 10-20 KB of extra CSS on a first visit and some repeated rules. Fonts still download only for the style in use. Legacy is checked unchanged with a layout fingerprint. | You add many more styles (the unused CSS grows), or a style needs a different page layout rather than a different look. |
+| 25 | Photos uploaded straight to a private S3 bucket with presigned POSTs, checked by Rekognition in a Lambda, and shown with presigned GET links; JPEG only; one photo per step plus a cover | The owner's goal was a recipe that guides you step by step. Direct upload keeps image bytes out of the API (size limits, cost). Presigned links mean no public bucket, so a family recipe's photos stay family-only. Rekognition reads only JPEG and PNG, so JPEG for everything also lets the browser strip location data. Fails closed, so nothing unchecked is shown. The price: the browser must resize (no server-side processing), and a photo shows "Checking…" for a few seconds. | Photos need editing or other formats (add server-side processing), or Rekognition isn't available on the plan (swap `detect_labels()`). |

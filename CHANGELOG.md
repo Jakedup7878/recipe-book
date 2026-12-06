@@ -2,6 +2,33 @@
 
 Notable changes to Recipe Book. Newest first.
 
+## 2026-12-05: Recipe photos (not yet deployed)
+
+### Why
+
+- **Members asked for pictures on recipes.** The owner wanted photos that make a recipe a helpful guide: the finished dish to aim for, and what each step should look like along the way.
+
+### What changed for members
+
+- **A cover photo** of the finished dish, optional. It shows at the top of the recipe page and as the thumbnail on recipe cards (Home, family pages, My recipes).
+- **A photo on any step**, optional, one per step, shown right under that step's text. Tapping a photo opens it full-size.
+- **A new step editor: one box per step**, each with **Add photo**, move up / move down and remove, plus **+ Add step**. Pasting several lines into a step box still splits them into separate steps. Recipes saved before this keep their steps.
+- **Photos are checked automatically.** After choosing a photo you see it at once with "Checking…"; a few seconds later it becomes a normal photo, or "This photo isn't allowed" with a remove button. While it's being checked, only you can see it.
+- **Photos are JPEG.** Your browser shrinks each photo (longest side 1600 pixels) and saves it as a JPEG, which also removes the location and other data stored in the file, before anything is uploaded.
+- **Up to 30 photo uploads per hour** per account.
+- **Who can see them:** the same people who can see the recipe. A family recipe's photos stay with the family. Deleting a step or a recipe deletes its photos.
+- **Privacy Policy** (now effective December 5, 2026) describes photos, the automatic check and who can see them.
+
+### How it works
+
+- **Storage.** A private S3 media bucket (`MediaBucket`, public access blocked, TLS only, kept if the stack is deleted). Keys are `photos/<userId>/<photoId>/full` and `/thumb`. The browser uploads straight to S3 with a presigned POST that pins the key, type, size and a `state=unattached` tag, and views photos through presigned links valid for 1 hour.
+- **The check.** An S3 event runs the `PhotoCheck` Lambda (`backend/photo_check/check.py`), which sends both images to Amazon Rekognition `DetectModerationLabels` (minimum confidence 80). Explicit, Non-Explicit Nudity of Intimate parts and Kissing, Violence, Visually Disturbing and Hate Symbols reject the photo and delete its files. It fails closed: on any error the photo stays pending and the check retries.
+- **Data.** A `PHOTO` item (`USER#<sub>` / `PHOTO#<id>`) with a TTL while unattached. Unattached files are tagged and a lifecycle rule deletes them after 2 days. Recipe `steps` are now `[{text, photoId?}]` with an optional `coverPhotoId`; old string steps are read as `[{text}]` and rewritten when next saved. New routes `POST /photos` and `GET /photos/{photoId}`; a new `upload` rate-limit bucket (30 per hour).
+- **Local development** serves `/local-media` stand-in routes and runs the check in-process; an image narrower than 50 px is treated as rejected so that path can be tried.
+- **Changed while building:** photos are JPEG only (the spec first allowed other types), because Rekognition reads only JPEG and PNG.
+- **Deploy note:** this adds a bucket, a Lambda and an IAM statement, so the pipeline's diff will show them for approval. Rekognition availability on the plan is confirmed only once deployed and tried.
+- Tests: `backend/tests/test_photos.py`, `test_photo_check.py`, `photos.test.js`, and the photo checks in `infra/tests/test_recipe_stack.py`.
+
 ## 2026-12-03: Security review fixes
 
 ### Why

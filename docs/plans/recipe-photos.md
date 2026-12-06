@@ -1,5 +1,7 @@
 # Plan: photos on recipes
 
+> **Superseded** by [the approved design](../superpowers/specs/2026-12-05-recipe-photos-design.md) (2026-12-05). Photos now belong to recipe steps and a cover, are JPEG only, and are checked by a Lambda, not as described below. Kept for the reasoning behind its storage and security choices.
+
 **Goal:** authors can add up to a few photos to a recipe. Cards show a thumbnail, the recipe page shows the photos, and **family-only recipes keep their photos family-only**.
 
 Status: **planned, not built.** All services used are available on the project's Free plan (S3, Lambda, CloudFront, Rekognition).

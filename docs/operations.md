@@ -33,6 +33,7 @@ infra\.venv\Scripts\python.exe backend\local_dev.py
 - **Sign-up and reset codes** are printed in the terminal; no email is sent.
 - **Data** is saved in `backend\.localdata\` and survives restarts. Use `--reset` to start over and `--empty` for a first run without sample data.
 - **A different port:** set `$env:PORT = "8002"` first.
+- **Photos locally:** upload them from the recipe form as usual; they're saved under `backend\.localdata\media\`. The photo check runs in the same process with no Rekognition, and **an image narrower than 50 pixels is treated as rejected**, so make a tiny image to see the "This photo isn't allowed" path.
 - **Content rules locally:** there's no guardrail, so a stand-in flags test words instead: `testhate`, `testinsult`, `testsexual`, `testviolence`, `testcrime`, `testswear`. Put one in a public recipe to see a refusal. Links are checked the same way as live.
 - **In the Claude desktop app**, the `recipe-book-local` entry in `.claude/launch.json` starts the same server in the preview pane.
 
@@ -123,6 +124,14 @@ Recipes, comments and display names are checked by the `RecipeBook-content` Bedr
   To repeat it, create a guardrail with the new strengths (`aws bedrock create-guardrail`, classic tier), run text through `aws bedrock-runtime apply-guardrail --source INPUT`, and delete it. It costs nothing to create; checks cost about $0.15 per 1,000 text units of 1,000 characters.
 - **Watch for ordinary recipes being refused.** The API logs `Content refused (public): VIOLENCE`, the rule but never the text. Search the `RecipeBook-ApiFunctionLogs…` log group for `Content refused`. If someone reports a refusal of ordinary text, lower that rule's strength one step, try it as above, and ship it.
 - **"We couldn't check this"** means the guardrail call failed (logged as `Content check unavailable`). Public text is refused until it works again; family text is saved unchecked.
+
+### Recipe photos
+
+- **Where they live:** the private `MediaBucket` (find its name in the stack's resources), under `photos/<userId>/<photoId>/full` and `thumb`. The bucket is **RETAINed**: `cdk destroy` leaves it, with everyone's photos, and a later deploy makes a new one. Delete it by hand (empty it first) only if you really want the photos gone.
+- **Cleanup is automatic.** A photo that never reaches a recipe is tagged `state=unattached`, and a lifecycle rule deletes it after 2 days; its `PHOTO` item expires by TTL at the same time. Photos on a recipe are kept until the step or recipe is deleted.
+- **The check:** the `PhotoCheck` Lambda calls Rekognition `DetectModerationLabels` on both images (minimum confidence 80). Its logs are in the `PhotoCheck` log group (one month). A photo stuck on "Checking…" means the check hasn't finished or is failing and retrying: look there. A failed check never shows the photo.
+- **Cost.** Storage in S3, two Rekognition image checks per photo, and one short Lambda run per photo. Uploads are limited to 30 per account per hour. At family scale expect cents; the cost that keeps growing is stored photos, since they don't expire once attached. See the Rekognition and S3 pricing pages for current rates.
+- **Rekognition availability** is confirmed only once you sign in to the plan. If it isn't available, `detect_labels()` in `backend/photo_check/check.py` and its IAM statement in `infra/recipe_stack.py` are the only things to change (the Bedrock guardrail is the fallback).
 
 ### Changing the database (indexes and keys)
 
@@ -292,6 +301,7 @@ Totals (all-time) are shown for accounts, recipes, families and comments. The em
 | A public recipe with ordinary cooking words is refused ("…contains violence") | That guardrail filter is too strict for the wording | Lower its strength in `GUARDRAIL_FILTERS` after trying it (§4, *Content rules*) |
 | Saving says "We couldn't check this just now" | The guardrail call failed or was throttled (`Content check unavailable` in the API log) | Wait and retry. If it keeps happening, check the Bedrock service quotas for `ApplyGuardrail` text units in us-east-2 |
 | A recipe appears twice | Before 2026-11-27, a slow Publish could be tapped again | Now prevented; delete the extra copy from its page (its author) or, for someone else's, by its key in DynamoDB after checking nothing is under it |
+| A photo stays on "Checking…" | The PhotoCheck Lambda hasn't run, or is failing and retrying (it fails closed) | Read the `PhotoCheck` log group. A photo that never finishes expires on its own after 2 days. |
 | Console shows `403 /something` on the live site | The file doesn't exist (private S3 answers 403 for missing files) | Add the file to `frontend/`; `test_frontend.py` checks linked files exist |
 | An installed app still shows the old version after a deploy | It was opened without a connection, so it used its saved copies | Close it fully and reopen it while online. In desktop Chrome, DevTools → *Application* → *Service workers* → *Update* (or *Unregister*) |
 | The service worker didn't install (DevTools → *Application* shows an error) | A file in `SHELL` couldn't be downloaded, so the whole install was abandoned | Check every `SHELL` entry exists; `test_frontend.py` checks this for everything except `config.json`, which the deploy writes |
@@ -304,7 +314,7 @@ Totals (all-time) are shown for accounts, recipes, families and comments. The em
 
 ## 10. Cleanup
 
-- **Remove the app**: `cd infra; npx cdk destroy RecipeBook --profile recipe-book`. The **DynamoDB table, Cognito user pool and mail bucket are kept** (RETAIN). Delete them by hand only if you really want the data, accounts and support mail gone. Destroying also deactivates the receipt rule set, so support@ starts bouncing.
+- **Remove the app**: `cd infra; npx cdk destroy RecipeBook --profile recipe-book`. The **DynamoDB table, Cognito user pool, mail bucket and photo (media) bucket are kept** (RETAIN). Delete them by hand only if you really want the data, accounts and support mail gone. Destroying also deactivates the receipt rule set, so support@ starts bouncing.
 - **Made by hand for support email** (§7) and the weekly metrics email (§8), not removed by `cdk destroy`: the Parameter Store parameters `/recipe-book/support-forward-to` and `/recipe-book/report-to`, and the SES identity for the inbox address.
 - **Remove the pipeline**: `npx cdk destroy RecipeBookPipeline`.
 - **Keep** the hosted zone, the certificate (and its validation records) and the CDK bootstrap stack (`CDKToolkit`) if you plan to redeploy.
