@@ -184,8 +184,8 @@ Design notes:
   - **bandit** checks the production Python for risky patterns.
   - A finding fails the run.
 - **Least privilege**:
-  - The Lambda can only read and write its own table, call its own content guardrail, and sign links for the `photos/` part of the media bucket.
-  - The PhotoCheck Lambda can read and delete in the media bucket, update items in the table, and call Rekognition's `DetectModerationLabels`, nothing else.
+  - The Lambda can only read and write its own table, call its own content guardrail, and sign links for the `photos/` and `checked/` parts of the media bucket. It can't write `checked/` files.
+  - The PhotoCheck Lambda can read and delete uploads under `photos/`, write, untag and delete checked copies under `checked/`, read and update `PHOTO` items, and call Rekognition's `DetectModerationLabels`, nothing else.
   - The S3 buckets are private and require TLS.
   - In the pipeline, the Synth stage can only assume CDK's read-only *lookup* role. Only the Deploy stage, after approval, can assume the deploy roles.
 - **Privacy**: "follow device location" stores only `north` or `south`, never coordinates. The API refuses any latitude or longitude field.
@@ -209,21 +209,23 @@ sequenceDiagram
   A-->>B: presigned POST for full and thumb
   B->>M: upload thumb, then full (state=unattached)
   M->>P: ObjectCreated for photos/<user>/<id>/full
+  P->>D: read the PHOTO item (not pending: delete the upload, stop)
   P->>R: DetectModerationLabels (min confidence 80)
+  P->>M: ready: copy the checked bytes to checked/<user>/<id>/
   P->>D: status ready or rejected
-  P->>M: rejected: delete both files
+  P->>M: delete the uploads (rejected: and any checked copies)
   B->>A: GET /photos/<id> until it is ready
   B->>A: save the recipe with its photo IDs
   A->>M: untag the files (no longer unattached)
   A->>D: set recipeId, remove the TTL
 ```
 
-- **Where they live.** A private S3 media bucket (`MediaBucket`): all public access blocked, TLS required, **RETAIN on stack delete**. Keys are `photos/<userId>/<photoId>/full` and `/thumb`. The browser never gets a bucket address to browse; it gets presigned links.
-- **Uploads** are a presigned POST whose policy pins the exact key, `image/jpeg`, a size cap (3 MB full, 400 KB thumbnail) and the `state=unattached` tag, so an upload can only be what the API agreed to. It's valid for 5 minutes.
-- **Downloads** are presigned GET links, valid for 1 hour, signed fresh on every read. The recipe's other viewers get a link only when the photo is `ready`; the uploader may preview their own pending photo's thumbnail.
+- **Where they live.** A private S3 media bucket (`MediaBucket`): all public access blocked, TLS required, **RETAIN on stack delete**. Uploads are `photos/<userId>/<photoId>/full` and `/thumb`; an approved photo's checked copies are `checked/<userId>/<photoId>/full` and `/thumb`. The browser never gets a bucket address to browse; it gets presigned links.
+- **Uploads** are a presigned POST whose policy pins the exact key, `image/jpeg`, a size cap (3 MB full, 400 KB thumbnail) and the `state=unattached` tag, so an upload can only be what the API agreed to, and never a `checked/` key. It's valid for 5 minutes, and S3 lets it be used again in that time, which is why only checked copies are shown (below).
+- **Downloads** are presigned GET links, valid for 1 hour, signed fresh on every read. A `ready` photo's links are to its checked copies, for everyone. The recipe's other viewers get no link before then; the uploader may preview their own pending upload's thumbnail.
 - **JPEG only.** Rekognition reads only JPEG and PNG, so the browser re-encodes everything as JPEG. That also drops EXIF, including GPS location, before anything is uploaded. The Lambda checks the file's first bytes too, and doesn't trust the declared type.
-- **The check** (`backend/photo_check/check.py`) runs on the `full` file landing (the thumbnail is uploaded first, and the Lambda waits briefly for it). Both images go to Rekognition; any of Explicit, Non-Explicit Nudity of Intimate parts and Kissing, Violence, Visually Disturbing or Hate Symbols at 80% confidence or more rejects the photo and deletes both files. Alcohol, tobacco and gambling are allowed. **It fails closed:** on any error the item stays `pending`, Lambda retries, and a photo is never marked `ready` unchecked. The page shows "Checking…" until the status changes.
-- **Cleaning up.** An uploaded file carries the tag `state=unattached`, and a bucket lifecycle rule deletes tagged files after 2 days; the `PHOTO` item's TTL goes at the same time. Saving a recipe attaches its photos: the item gets a `recipeId`, loses its TTL, and the tag is removed. If that save then fails, the photos are put back (detached). Photos are deleted when their step or recipe is deleted.
+- **The check** (`backend/photo_check/check.py`) runs on the `full` file landing (the thumbnail is uploaded first, and the Lambda waits briefly for it). Both images go to Rekognition; any of Explicit, Non-Explicit Nudity of Intimate parts and Kissing, Violence, Visually Disturbing or Hate Symbols at 80% confidence or more rejects the photo and deletes both files, and so does an image Rekognition can't read. Alcohol, tobacco and gambling are allowed. An approved photo's exact checked bytes (read once, never re-read) are copied to `checked/`, then the uploads are deleted. The check reads the `PHOTO` item first: if it's no longer `pending` (an upload with a reused link), the new file is deleted without a Rekognition call. **It fails closed:** on any other error the item stays `pending`, Lambda retries, and a photo is never marked `ready` unchecked. The page shows "Checking…" until the status changes. A `PhotoCheckErrors` CloudWatch alarm goes off when it fails (see operations.md).
+- **Cleaning up.** An uploaded file and a checked copy carry the tag `state=unattached`, and a bucket lifecycle rule deletes tagged files after 2 days; the `PHOTO` item's TTL goes at the same time. Saving a recipe attaches its photos: the item gets a `recipeId`, loses its TTL, and the tag is removed from its files (a copy the check makes later sees the `recipeId` and untags itself). If that save then fails, the photos are put back (detached). Photos are deleted when their step or recipe is deleted.
 - **Who can see them.** The same people who can see the recipe. Nothing is stored per photo; the recipe's own visibility check decides first, and photos are then signed for that viewer. Feeds and cards get only the cover's thumbnail.
 - **Swapping the checker.** Rekognition is used in one function, `detect_labels()`. If it turns out to be unavailable on the plan, switching to the Bedrock guardrail changes only that function and its IAM statement.
 

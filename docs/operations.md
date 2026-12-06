@@ -127,9 +127,11 @@ Recipes, comments and display names are checked by the `RecipeBook-content` Bedr
 
 ### Recipe photos
 
-- **Where they live:** the private `MediaBucket` (find its name in the stack's resources), under `photos/<userId>/<photoId>/full` and `thumb`. The bucket is **RETAINed**: `cdk destroy` leaves it, with everyone's photos, and a later deploy makes a new one. Delete it by hand (empty it first) only if you really want the photos gone.
-- **Cleanup is automatic.** A photo that never reaches a recipe is tagged `state=unattached`, and a lifecycle rule deletes it after 2 days; its `PHOTO` item expires by TTL at the same time. Photos on a recipe are kept until the step or recipe is deleted.
-- **The check:** the `PhotoCheck` Lambda calls Rekognition `DetectModerationLabels` on both images (minimum confidence 80). Its logs are in the `PhotoCheck` log group (one month). A photo stuck on "Checking…" means the check hasn't finished or is failing and retrying: look there. A failed check never shows the photo.
+- **Where they live:** the private `MediaBucket` (find its name in the stack's resources). Uploads land under `photos/<userId>/<photoId>/full` and `thumb`; once a photo passes the check, the exact bytes that were checked are copied to `checked/<userId>/<photoId>/full` and `thumb` and the uploads are deleted. Only the uploader is ever shown a `photos/` file (their own preview while it's checked); everyone else gets only `checked/` files, which no upload link can write. The bucket is **RETAINed**: `cdk destroy` leaves it, with everyone's photos, and a later deploy makes a new one. Delete it by hand (empty it first) only if you really want the photos gone.
+- **Cleanup is automatic.** A photo that never reaches a recipe is tagged `state=unattached` (uploads and checked copies alike), and a lifecycle rule deletes it after 2 days; its `PHOTO` item expires by TTL at the same time. Photos on a recipe are kept until the step or recipe is deleted. An upload link stays usable for 5 minutes, so someone can upload again with it after the check: the check then deletes that file without sending it to Rekognition, and a late thumbnail is never shown and expires by its tag.
+- **The check:** the `PhotoCheck` Lambda calls Rekognition `DetectModerationLabels` on both images (minimum confidence 80). An image Rekognition can't read (bad format, too large) is rejected. Its logs are in the `PhotoCheck` log group (one month). A failed check never shows the photo.
+- **The alarm:** `PhotoCheckErrors` (CloudWatch → Alarms, us-east-2) goes to *In alarm* when the check fails at least once in 5 minutes. It has no notification attached, so look at it when someone reports a photo stuck on "Checking…", and now and then. If it's in alarm, read the `PhotoCheck` log group for the error, then see the "Checking…" row in §9.
+- **Existing photos:** none. The feature wasn't live before the checked-copy design, so there's nothing to copy or migrate.
 - **Cost.** Storage in S3, two Rekognition image checks per photo, and one short Lambda run per photo. Uploads are limited to 30 per account per hour. At family scale expect cents; the cost that keeps growing is stored photos, since they don't expire once attached. See the Rekognition and S3 pricing pages for current rates.
 - **Rekognition availability** is confirmed only once you sign in to the plan. If it isn't available, `detect_labels()` in `backend/photo_check/check.py` and its IAM statement in `infra/recipe_stack.py` are the only things to change (the Bedrock guardrail is the fallback).
 
@@ -249,6 +251,15 @@ These are also step 1 of [plans/email-with-ses.md](plans/email-with-ses.md), so 
 
 **If the project is paused** (spend limit, or the Free plan ending), support@ stops receiving along with the site, and senders get a bounce.
 
+### Deleting an account on request
+
+There's no self-service "delete my account" yet, so a deletion request to support@ is done by hand within 30 days (the Privacy Policy's promise). The Privacy Policy says photos go with the account, so **photos are part of it**:
+1. Find the person's `sub` (Cognito → the user pool → the user → `sub`).
+2. **Recipes and their photos.** Either ask them to delete their recipes on the site first (deleting a recipe through the API removes its comments and its photos), or do it by hand: delete their `RECIPE#<id>` items and everything under each (comments, `SHARE` items) in DynamoDB, then step 3 removes the photos.
+3. **Photos, by hand** (needed for anything step 2 didn't remove, including photos never saved on a recipe): in the media bucket, delete everything under `photos/<sub>/` and `checked/<sub>/` (`aws s3 rm s3://<MediaBucket>/photos/<sub>/ --recursive --profile recipe-book`, and the same for `checked/<sub>/`). The bucket is retained and has no versioning, so this is permanent.
+4. In DynamoDB, delete the items with `pk = USER#<sub>`: the profile and every `PHOTO#…` item.
+5. Delete the user in Cognito.
+
 ## 8. Monitoring and checking
 
 | What | Where |
@@ -262,6 +273,7 @@ These are also step 1 of [plans/email-with-ses.md](plans/email-with-ses.md), so 
 | Received mail and DMARC reports | S3 → the bucket in the `MailBucketName` stack output (`support/`, `dmarc-reports/`) |
 | SES identities, sandbox status, receipt rules | SES console (us-east-2) → Identities; Account dashboard; Email receiving |
 | Weekly metrics email (one line per run: the subject, totals only) | CloudWatch Logs → `RecipeBook-WeeklyReportLogs…` |
+| Photo check failures | CloudWatch → Alarms → `…PhotoCheckErrors…` (us-east-2; no notification, look here); details in `RecipeBook-PhotoCheckLogs…` |
 | Spend and credits | AWS Settings → Billing |
 
 Quick live checks: `https://familyfoodiebook.com/` returns 200; `/favicon.ico`, `/manifest.json` and `/sw.js` return 200; the API's `/public/recipes` returns 200; `/me` with no token returns 401.
@@ -301,7 +313,7 @@ Totals (all-time) are shown for accounts, recipes, families and comments. The em
 | A public recipe with ordinary cooking words is refused ("…contains violence") | That guardrail filter is too strict for the wording | Lower its strength in `GUARDRAIL_FILTERS` after trying it (§4, *Content rules*) |
 | Saving says "We couldn't check this just now" | The guardrail call failed or was throttled (`Content check unavailable` in the API log) | Wait and retry. If it keeps happening, check the Bedrock service quotas for `ApplyGuardrail` text units in us-east-2 |
 | A recipe appears twice | Before 2026-11-27, a slow Publish could be tapped again | Now prevented; delete the extra copy from its page (its author) or, for someone else's, by its key in DynamoDB after checking nothing is under it |
-| A photo stays on "Checking…" | The PhotoCheck Lambda hasn't run, or is failing and retrying (it fails closed) | Read the `PhotoCheck` log group. A photo that never finishes expires on its own after 2 days. |
+| A photo stays on "Checking…" (the `PhotoCheckErrors` alarm is usually *In alarm*) | The PhotoCheck Lambda hasn't run, or failed: Lambda retries twice over a few minutes, then gives up, and the photo stays pending (it fails closed, so no one but its author sees it) | Read the `PhotoCheck` log group. If the cause has passed (Rekognition throttled or down), run the check again: Lambda console → `PhotoCheck` → *Test* with the event `{"Records":[{"s3":{"object":{"key":"photos/<userId>/<photoId>/full"}}}]}` (from the `PHOTO` item). If the upload is gone, the author removes the photo and adds it again. A photo **not yet on a recipe** expires on its own after 2 days; one **already saved on a recipe** stays pending until re-checked or removed from the recipe. |
 | Console shows `403 /something` on the live site | The file doesn't exist (private S3 answers 403 for missing files) | Add the file to `frontend/`; `test_frontend.py` checks linked files exist |
 | An installed app still shows the old version after a deploy | It was opened without a connection, so it used its saved copies | Close it fully and reopen it while online. In desktop Chrome, DevTools → *Application* → *Service workers* → *Update* (or *Unregister*) |
 | The service worker didn't install (DevTools → *Application* shows an error) | A file in `SHELL` couldn't be downloaded, so the whole install was abandoned | Check every `SHELL` entry exists; `test_frontend.py` checks this for everything except `config.json`, which the deploy writes |

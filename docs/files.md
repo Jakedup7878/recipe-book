@@ -199,7 +199,7 @@ These files are uploaded to S3 exactly as they are and served by CloudFront. The
   - photos are resized and stripped of location data in the browser, checked by Amazon Rekognition, seen only by people who can see the recipe, and deleted with their step or recipe (added 2026-12-05).
 
   **When one of those changes, update the pages and their "Effective" date**; for example, SES email, account deletion or payments.
-- **Account deletion is by email** for now, because there's no self-service option yet. The Privacy Policy promises an answer within 30 days, and that's a manual job until the "delete my account" feature in [plans/monetization.md](plans/monetization.md) is built.
+- **Account deletion is by email** for now, because there's no self-service option yet. The Privacy Policy promises an answer within 30 days, and that's a manual job until the "delete my account" feature in [plans/monetization.md](plans/monetization.md) is built. The steps, photos included, are in [operations.md](operations.md) §7, *Deleting an account on request*.
 - **No inline styles or scripts** (the CSP blocks them), which `test_frontend.py` checks.
 
 ---
