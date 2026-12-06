@@ -277,7 +277,15 @@ def test_theme_script_behaves():
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js isn't installed")
-@pytest.mark.parametrize("script", ["app.js", "theme.js", "sw.js"])
+def test_photo_helpers_behave():
+    # Runs photos.js's sizing and text helpers: see photos.test.js.
+    result = subprocess.run(["node", "--test", os.path.join(os.path.dirname(__file__), "photos.test.js")],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js isn't installed")
+@pytest.mark.parametrize("script", ["app.js", "theme.js", "photos.js", "sw.js"])
 def test_frontend_scripts_parse(script):
     result = subprocess.run(["node", "--check", os.path.join(FRONTEND, script)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

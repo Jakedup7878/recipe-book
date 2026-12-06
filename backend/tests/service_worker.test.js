@@ -35,7 +35,7 @@ function loadWorker() {
   };
   const caches = {
     async open() { return cache; },
-    async keys() { return ["foodie-shell-v0", "foodie-shell-v1", "foodie-fonts-v1"]; },
+    async keys() { return ["foodie-shell-v1", "foodie-shell-v2", "foodie-fonts-v1"]; },
     async delete(name) { deleted.push(name); return true; },
   };
   const self = {
@@ -113,7 +113,7 @@ test("offline with nothing saved, a request fails as it would without the worker
 test("a new version deletes the old version's saved copies, but keeps the saved fonts", async () => {
   const sw = loadWorker();
   await sw.lifecycle("activate");
-  assert.deepEqual(sw.deleted, ["foodie-shell-v0"]);
+  assert.deepEqual(sw.deleted, ["foodie-shell-v1"]);
 });
 
 test("fonts are saved the first time they're used and come from the copy after that", async () => {
