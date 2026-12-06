@@ -553,6 +553,29 @@ textarea { min-height: 130px; resize: vertical; }
 }
 .description { white-space: pre-wrap; font-size: 1.05rem; }
 
+/* Recipe photos. Each picture is a button (so the keyboard can open it full size) around an
+   <img> that carries width/height attributes, which reserve its space before it loads.
+   The cookbook styles dress .recipe-photo / .card-photo; this is the plain Legacy look. */
+.recipe-photo { margin: 8px 0 14px; }
+.recipe-cover { margin: 0 0 18px; }
+.photo-button { display: block; padding: 0; margin: 0; border: 0; background: none; border-radius: var(--radius); cursor: zoom-in; line-height: 0; }
+.photo-button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+/* border-box + object-fit: the cookbook styles add a frame to the img, which must not squash the picture. */
+.recipe-photo img { display: block; box-sizing: border-box; max-width: 100%; height: auto; object-fit: cover; border-radius: var(--radius); }
+.photo-note { margin: 6px 0 12px; padding: 6px 10px; display: inline-block; border: 1px dashed var(--border); border-radius: var(--radius); color: var(--muted); font-size: 0.9rem; }
+.card-photo { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: var(--radius); background: var(--surface-2); }
+
+.photo-dialog {
+  max-width: calc(100% - 24px); max-height: calc(100% - 24px); padding: 0; overflow: hidden;
+  border: 0; border-radius: var(--radius); background: transparent; color: var(--text);
+}
+.photo-dialog::backdrop { background: rgb(0 0 0 / 0.75); }
+.photo-dialog img { display: block; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); width: auto; height: auto; }
+.photo-close {
+  position: absolute; top: 8px; right: 8px; z-index: 1; width: 40px; height: 40px; padding: 0;
+  border-radius: 50%; font-size: 1.6rem; line-height: 1; background: var(--surface); color: var(--text); border: 1px solid var(--border);
+}
+
 /* "Who can see this" on your own recipe, with Share to Public / Share to Family. */
 .sharing-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin: 4px 0 18px; }
 .sharing-card h2 { margin: 0 0 2px; font-size: 1.05rem; }

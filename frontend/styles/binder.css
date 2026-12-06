@@ -196,6 +196,26 @@ html[data-style="binder"][data-decorations="on"] .recipe-card::before {
 html[data-style="binder"] .recipe-card .card-title { font-weight: 400; font-size: 1.35rem; color: var(--accent); }
 html[data-style="binder"] .recipe-card .card-desc { font-family: var(--press-font); font-style: italic; font-size: 1.02rem; }
 
+/* Photos: taped to the sheet, with a strip of translucent tape across the top. */
+html[data-style="binder"] .recipe-photo { position: relative; }
+html[data-style="binder"] .recipe-photo img,
+html[data-style="binder"] .card-photo { border-radius: 1px; box-shadow: 0 1px 4px rgb(0 0 0 / 0.3); }
+html[data-style="binder"] .recipe-photo { padding-top: 10px; }
+html[data-style="binder"] .recipe-photo::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  width: 84px;
+  height: 20px;
+  margin-left: -42px;
+  transform: rotate(-3deg);
+  background: color-mix(in srgb, var(--accent) 30%, var(--surface-2));
+  opacity: 0.8;
+  z-index: 1;
+  pointer-events: none;
+}
+
 /* ---- 5. Narrow screens ---- */
 @media (max-width: 600px) {
   html[data-style="binder"] .recipe-sheet { padding: 24px 18px 22px 46px; }

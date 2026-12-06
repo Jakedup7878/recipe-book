@@ -195,6 +195,17 @@ html[data-style="book"][data-decorations="on"] .recipe-card {
 html[data-style="book"] .recipe-card .card-title { font-weight: 600; font-size: 1.3rem; }
 html[data-style="book"] .recipe-card .card-desc { font-family: var(--book-font); font-style: italic; font-size: 1.05rem; }
 
+/* Photos: a thin framed plate set on the page. */
+html[data-style="book"] .recipe-photo img,
+html[data-style="book"] .card-photo {
+  padding: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  box-shadow: 0 0 0 3px var(--surface-2);
+}
+html[data-style="book"] .card-photo { box-sizing: border-box; margin: 3px 0 4px; }
+
 /* ---- 5. Narrow screens ---- */
 @media (max-width: 600px) {
   html[data-style="book"] .recipe-sheet { padding: 28px 18px 22px; }

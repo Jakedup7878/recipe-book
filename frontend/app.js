@@ -88,6 +88,39 @@ function confirmDialog({ title, message, content, confirmLabel = "OK", cancelLab
   });
 }
 
+// The full-size photo, in a modal <dialog> (Esc closes it natively). The opener is the
+// button that was clicked, so focus goes back there for keyboard users.
+function photoDialog({ src, alt, width, height }, opener) {
+  const dialog = h("dialog", { class: "photo-dialog", "aria-label": alt },
+    h("button", { type: "button", class: "photo-close secondary", "aria-label": "Close photo", text: "×",
+                  onclick: () => dialog.close() }),
+    h("img", { src, alt, width, height }));
+  // A click on the backdrop lands on the <dialog> itself, since the image sits inside it.
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
+  dialog.addEventListener("close", () => { dialog.remove(); opener.focus(); });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+// A recipe photo as readers see it. Only the author is ever sent photos that aren't ready,
+// and they get a note instead of a picture. A <button> around the <img> makes it
+// keyboard-friendly. cover uses the big image as the page's hero; step photos use the
+// small thumbnail so the page stays light, and the big one loads only in the dialog.
+function photoNode(photo, { alt, cover = false }) {
+  if (photo.status !== "ready") {
+    const text = photo.status === "rejected" ? "This photo isn't allowed" : "Checking…";
+    return h("p", { class: "photo-note", text });
+  }
+  const shown = cover ? photo.fullUrl : photo.thumbUrl;
+  // Width and height reserve the space, so nothing jumps when the image arrives.
+  const size = cover ? { width: photo.width, height: photo.height }
+                     : window.RecipePhotos.fitWithin(photo.width, photo.height, 400);
+  const button = h("button", { type: "button", class: "photo-button" },
+    h("img", { src: shown, alt, width: size.width, height: size.height, loading: cover ? null : "lazy" }));
+  button.addEventListener("click", () => photoDialog({ src: photo.fullUrl, alt, width: photo.width, height: photo.height }, button));
+  return h("div", { class: cover ? "recipe-photo recipe-cover" : "recipe-photo" }, button);
+}
+
 // A message to show on the next page, e.g. "Password changed" after a redirect.
 let flashMessage = "";
 
@@ -482,6 +515,9 @@ function recipeCard(recipe, { badge = true, familyNames = {}, showPublic = false
     : kind === "family" ? badge && (capitalize(familyList(recipe.familyIds, familyNames)) || "Family only")
     : showPublic && "Public";
   return h("article", { class: kind ? `card recipe-card ${kind}-recipe` : "card recipe-card" },
+    // A fixed-shape box (see .card-photo), so cards don't jump as pictures load. Feed cards only
+    // get the thumbnail, and only for ready photos.
+    recipe.cover?.thumbUrl ? h("img", { class: "card-photo", src: recipe.cover.thumbUrl, alt: recipe.title, loading: "lazy" }) : null,
     h("div", {},
       h("a", { class: "card-title", href: `#/recipe/${recipe.recipeId}`, text: recipe.title }),
       label ? [" ", h("span", { class: kind ? `badge ${kind}-badge` : "badge", text: label })] : null),
@@ -777,6 +813,7 @@ async function recipeView(id) {
             },
           })) : null),
       sharing,
+      recipe.cover ? photoNode(recipe.cover, { alt: recipe.title, cover: true }) : null,
       // data-short: short enough to show as a handwritten note (the binder style).
       recipe.description ? h("p", { class: "description", text: recipe.description,
                                     "data-short": recipe.description.length <= 160 ? "" : null }) : null,
@@ -789,7 +826,9 @@ async function recipeView(id) {
         h("section", { class: "card" },
           h("h2", { text: "Steps" }),
           recipe.steps.length
-            ? h("ol", { class: "steps" }, recipe.steps.map((step) => h("li", { text: step.text })))
+            ? h("ol", { class: "steps" }, recipe.steps.map((step, index) => h("li", {},
+              step.text,
+              step.photo ? photoNode(step.photo, { alt: window.RecipePhotos.stepAlt(index, step.text) }) : null)))
             : h("p", { class: "muted", text: "None yet." })))),
     // Nobody else can see a draft, so there's nothing to comment on yet.
     isDraft ? null : h("section", { class: "card" },
