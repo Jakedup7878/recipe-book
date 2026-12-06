@@ -444,6 +444,7 @@ function startTour() {
 }
 
 function tourNavigate(hash) {
+  pendingTourHash = hash;  // route() reads this: only pages the tour opens are shown locked
   if ((location.hash || "#/") === hash) return routeNow();
   return new Promise((resolve) => {
     // Added after the router's own listener, so the route it starts is the one waited for.
@@ -1115,10 +1116,12 @@ let recipeFormDirty = null;
 // family, #/new/family/<familyId> that family.
 async function recipeFormView(id, defaults = {}) {
   if (!me) return requireSignIn();
-  const [existing, families] = await Promise.all([id ? api(`/recipes/${id}`) : null, loadFamilies()]);
   // The tour shows this form without letting it be used: it saves and uploads nothing.
-  // Asked after loading, so a tour that ended on the way here (a click elsewhere) doesn't count.
-  const readOnly = Boolean(window.RecipeTour?.active());
+  // Only when the tour itself opened this page: a member's own click mid-tour (which ends
+  // the tour) gets a usable form, whichever hashchange listener runs first.
+  const byTour = routeByTour;
+  const [existing, families] = await Promise.all([id ? api(`/recipes/${id}`) : null, loadFamilies()]);
+  const readOnly = byTour && Boolean(window.RecipeTour?.active());
   const lines = (list) => (list || []).join("\n");
   const title = h("input", { maxlength: 120, required: true, value: existing?.title || "" });
   const description = h("textarea", { maxlength: 2000 });
@@ -2066,6 +2069,9 @@ let pageLoadFailed = false;
 
 // The route being drawn, so the tour can wait for the page it asked for.
 let currentRoute = Promise.resolve();
+// The page the tour asked for (tourNavigate), and whether the route being drawn is it.
+let pendingTourHash = null;
+let routeByTour = false;
 
 function routeNow() {
   currentRoute = route();
@@ -2074,6 +2080,8 @@ function routeNow() {
 
 async function route() {
   routeSeq += 1;
+  routeByTour = pendingTourHash === (location.hash || "#/");
+  pendingTourHash = null;
   pageLoadFailed = false;
   showNotice(flashMessage);
   flashMessage = "";

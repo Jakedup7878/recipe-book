@@ -348,6 +348,20 @@ def test_tour_is_offered_and_saves_nothing():
     assert "RecipeTour?.active()" in form
     assert 'h("fieldset", { class: "tour-lock", disabled: true }' in form
     assert "if (readOnly) return" in form
+    # Only a page change the tour made itself locks the form: a member's own click on
+    # "New recipe" mid-tour must get a usable form, whatever order the hashchange listeners run.
+    assert "const readOnly = byTour && Boolean(window.RecipeTour?.active());" in form
+    assert form.index("const byTour = routeByTour;") < form.index("await Promise.all(")
+    navigate = source.split("function tourNavigate(")[1].split("\n}")[0]
+    assert navigate.index("pendingTourHash = hash") < navigate.index("routeNow()")
+    assert navigate.index("pendingTourHash = hash") < navigate.index("location.replace(hash)")
+    router = source.split("async function route()")[1].split("\n}")[0]
+    assert "routeByTour = pendingTourHash === (location.hash || \"#/\");" in router
+    assert router.index("pendingTourHash = null;") < router.index("recipeFormView(")
+    # When the member navigates away themselves, their navigation owns focus.
+    tour_stop = read("tour.js").split("function stop(")[1].split("\n  }\n")[0]
+    assert 'if (reason === "navigated") return;' in tour_stop
+    assert tour_stop.index('if (reason === "navigated") return;') < tour_stop.index(".focus()")
     # The sample recipe page has no comments or edit buttons.
     assert 'page === "tour-sample"' in source
 

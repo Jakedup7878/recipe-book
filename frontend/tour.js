@@ -244,6 +244,7 @@
     outline.remove();
     Promise.resolve(options.onEnd?.(reason)).catch(() => {}).then(() => {
       if (tour) return;  // a new tour started meanwhile
+      if (reason === "navigated") return;  // the member went somewhere: their navigation owns focus
       if (opener?.isConnected && opener.getClientRects().length && opener !== document.body) {
         opener.focus();
         return;
