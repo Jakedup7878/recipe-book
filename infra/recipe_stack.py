@@ -221,7 +221,7 @@ class RecipeBookStack(Stack):
             security_headers_behavior=cloudfront.ResponseSecurityHeadersBehavior(
                 content_security_policy=cloudfront.ResponseHeadersContentSecurityPolicy(
                     content_security_policy=(
-                        f"default-src 'self'; img-src 'self' data: {media_origin}; style-src 'self'; "
+                        f"default-src 'self'; img-src 'self' data: blob: {media_origin}; style-src 'self'; "
                         "script-src 'self'; "
                         f"connect-src 'self' https://*.execute-api.{region}.amazonaws.com "
                         f"https://cognito-idp.{region}.amazonaws.com {media_origin}; "

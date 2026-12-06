@@ -140,6 +140,10 @@ def test_csp_allows_photos_from_the_media_bucket():
     for directive in ("img-src", "connect-src"):
         section = next(s for s in text.split("; ") if s.startswith(directive))
         assert "https://<HOST>" in section, directive
+    # The form previews a picked photo from a blob: URL; only img-src may allow that.
+    sections = {s.split(" ")[0]: s for s in text.split("; ")}
+    assert "blob:" in sections["img-src"].split(" ")
+    assert "blob:" not in text.replace(sections["img-src"], "")
 
 
 def test_api_can_use_photo_objects_only_under_the_photos_prefix():
