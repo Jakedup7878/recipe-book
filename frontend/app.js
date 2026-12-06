@@ -285,6 +285,7 @@ async function signOut() {
   const tokens = tokenStore.read();
   tokenStore.clear();
   me = null;
+  holdNotes = false;  // the next account to sign in gets its own notes
   showNotesIfNeeded();
   go("#/", "You're signed out.");
   // Revoke the refresh token in the background so a copied token can't be used later.
@@ -423,7 +424,8 @@ function markSeenLocally(...notes) {
 async function markSeen(note) {
   try {
     const profile = await api(`/me/seen/${note}`, { method: "PUT" });
-    if (me && profile?.seen) me = { ...me, seen: profile.seen };
+    // Merge, so a note hidden locally while this request was in flight stays hidden.
+    if (me && profile?.seen) me = { ...me, seen: [...new Set([...(me.seen || []), ...profile.seen])].sort() };
   } catch { /* shows again next visit */ }
 }
 

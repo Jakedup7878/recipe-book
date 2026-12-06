@@ -199,6 +199,9 @@ def test_photos_announcement_says_exactly_what_was_agreed():
     # The announcement's buttons mark both notes seen, one after the other.
     handler = source.split("async function dismissAnnouncement(")[1].split("\nfunction ")[0].split("\nasync function ")[0]
     assert "photos-announcement" in handler and "tour-offer" in handler
+    # The hold (no next note until a later load) is per account: signing out clears it.
+    sign_out = source.split("async function signOut()")[1].split("\n}")[0]
+    assert sign_out.index("holdNotes = false") < sign_out.index("showNotesIfNeeded()")
     # loadMe shows at most one note, through the one entry point.
     assert "showNotesIfNeeded();" in source.split("async function loadMe()")[1].split("\n}")[0]
 
