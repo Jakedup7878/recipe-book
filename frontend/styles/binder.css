@@ -256,3 +256,16 @@ html[data-mode="dark"] .style-swatch[data-swatch="binder"]::before {
     radial-gradient(circle, #1a1610 0 3.5px, rgb(0 0 0 / 0.5) 4px, transparent 5px) 50% 75% / 10px 10px no-repeat;
 }
 html[data-mode="dark"] .style-swatch[data-swatch="binder"] .swatch-line { border-bottom-color: #8f7a5f; }
+
+/* ---- The site tour (tour.js) ----
+   A binder: the part being explained is ringed in ballpoint pen, and the bubble is a
+   clipped-in note with its title handwritten. --pen is set for light and dark above. */
+html[data-style="binder"] .tour-outline {
+  border: 3px dashed var(--pen);
+  border-radius: 14px;
+  box-shadow: none;
+}
+html[data-style="binder"] .tour-bubble { border-top: 1px solid var(--border); border-left: 4px solid var(--pen); }
+html[data-style="binder"] .tour-bubble.docked { border-left: none; border-top: 4px solid var(--pen); }
+html[data-style="binder"] .tour-title { font-family: var(--hand); font-size: 1.6rem; font-weight: 400; color: var(--pen); }
+html[data-style="binder"] .tour-count { font-family: var(--typewriter); font-weight: 400; }

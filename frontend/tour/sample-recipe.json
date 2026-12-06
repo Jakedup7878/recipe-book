@@ -1,0 +1,44 @@
+{
+  "recipeId": "tour-sample",
+  "authorId": "tour",
+  "authorName": "Family Foodie Book",
+  "title": "Simple Tomato Soup",
+  "description": "A sample recipe for the tour, with a photo of the finished dish and one of a step.",
+  "ingredients": [
+    "6 ripe tomatoes",
+    "1 red onion",
+    "2 cloves garlic",
+    "2 tbsp olive oil",
+    "2 cups vegetable stock",
+    "Salt, pepper and a few basil leaves",
+    "A swirl of cream to serve"
+  ],
+  "steps": [
+    {
+      "text": "Halve the tomatoes and chop the onion.",
+      "photo": {
+        "photoId": "tour-step",
+        "status": "ready",
+        "width": 800,
+        "height": 600,
+        "thumbUrl": "tour/sample-step.jpg",
+        "fullUrl": "tour/sample-step.jpg"
+      }
+    },
+    { "text": "Soften the onion and garlic in the oil for 5 minutes.", "photo": null },
+    { "text": "Add the tomatoes and stock, and simmer for 20 minutes.", "photo": null },
+    { "text": "Blend until smooth, season, and serve with cream and basil.", "photo": null }
+  ],
+  "cover": {
+    "photoId": "tour-cover",
+    "status": "ready",
+    "width": 960,
+    "height": 640,
+    "thumbUrl": "tour/sample-cover.jpg",
+    "fullUrl": "tour/sample-cover.jpg"
+  },
+  "visibility": "public",
+  "familyIds": [],
+  "createdAt": "2026-12-05T00:00:00Z",
+  "updatedAt": "2026-12-05T00:00:00Z"
+}

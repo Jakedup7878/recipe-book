@@ -106,9 +106,9 @@ def test_every_page_link_goes_to_a_page_the_router_handles():
     # A link to a page route() doesn't know silently falls through to the home feed.
     source = read("app.js")
     router = source[source.index("async function route()"):source.index("// Errors thrown from form")]
-    handled = set(re.findall(r'page === "([a-z]+)"', router)) | {""}
+    handled = set(re.findall(r'page === "([a-z-]+)"', router)) | {""}
     # Every "#/page..." string in the app, except prefix checks like startsWith("#/sign").
-    linked = set(re.findall(r'(?<!startsWith\()[`"]#/([a-z]*)', source))
+    linked = set(re.findall(r'(?<!startsWith\()[`"]#/([a-z-]*)', source))
     assert {"mine", "family", "recipe", "new", "edit", "signin", "signup"} <= linked
     assert linked - handled == set()
 
@@ -245,6 +245,7 @@ def test_service_worker_saves_every_file_the_app_needs():
     shell = set(service_worker_shell())
     served = {name for name in os.listdir(FRONTEND) if os.path.isfile(os.path.join(FRONTEND, name))}
     served |= {f"styles/{name}" for name in os.listdir(os.path.join(FRONTEND, "styles"))}
+    served |= {f"tour/{name}" for name in os.listdir(os.path.join(FRONTEND, "tour"))}
     assert served - {"sw.js"} <= shell, "add new frontend files to SHELL in sw.js"
     # config.json is written by the deploy (and by the local dev server); "./" is the home page.
     assert shell - served == {"./", "config.json"}
@@ -304,7 +305,55 @@ def test_photo_helpers_behave():
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js isn't installed")
-@pytest.mark.parametrize("script", ["app.js", "theme.js", "photos.js", "sw.js"])
+def test_tour_stops_behave():
+    # Runs tour.js's stops and Back/Next helper: see tour.test.js.
+    result = subprocess.run(["node", "--test", os.path.join(os.path.dirname(__file__), "tour.test.js")],
+                            capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+TOUR_SAMPLES = ["tour/sample-recipe.json", "tour/sample-cover.jpg", "tour/sample-step.jpg"]
+
+
+def test_tour_sample_recipe_is_bundled_and_saved_for_offline():
+    shell = set(service_worker_shell())
+    for name in TOUR_SAMPLES + ["tour.js"]:
+        assert os.path.isfile(os.path.join(FRONTEND, name)), name
+        assert name in shell, name
+    # Small JPEGs made for the tour (photos are JPEG-only across the site).
+    for name in TOUR_SAMPLES[1:]:
+        with open(os.path.join(FRONTEND, name), "rb") as f:
+            assert f.read(3) == b"\xff\xd8\xff", name
+        assert os.path.getsize(os.path.join(FRONTEND, name)) < 60_000, name
+    # The sample has the API's shape: a cover and a step photo, pointing at the bundled files.
+    sample = json.loads(read("tour/sample-recipe.json"))
+    assert sample["cover"]["fullUrl"] == "tour/sample-cover.jpg" and sample["cover"]["status"] == "ready"
+    step_photos = [step["photo"] for step in sample["steps"] if step.get("photo")]
+    assert step_photos and all(p["thumbUrl"] == p["fullUrl"] == "tour/sample-step.jpg" for p in step_photos)
+    assert sample["ingredients"] and sample["visibility"] == "public"
+
+
+def test_tour_is_offered_and_saves_nothing():
+    source = read("app.js")
+    html = read("index.html")
+    assert html.index('src="tour.js"') < html.index('src="app.js"')
+    # The account menu offers it; the announcement and the new-member offer start it too.
+    menu = source.split("function accountMenu(")[1].split("\nfunction ")[0]
+    assert '"Take the tour"' in menu and "startTour" in menu
+    start = source.split("function startTour(")[1].split("\n}")[0]
+    assert "navigate: tourNavigate" in start and "isDirty:" in start
+    # While the tour shows the recipe form, the whole form is locked (a disabled fieldset
+    # disables every input, file picker and button inside it) and save refuses to run.
+    form = source.split("async function recipeFormView(")[1].split("\nasync function ")[0]
+    assert "RecipeTour?.active()" in form
+    assert 'h("fieldset", { class: "tour-lock", disabled: true }' in form
+    assert "if (readOnly) return" in form
+    # The sample recipe page has no comments or edit buttons.
+    assert 'page === "tour-sample"' in source
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js isn't installed")
+@pytest.mark.parametrize("script", ["app.js", "theme.js", "photos.js", "tour.js", "sw.js"])
 def test_frontend_scripts_parse(script):
     result = subprocess.run(["node", "--check", os.path.join(FRONTEND, script)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

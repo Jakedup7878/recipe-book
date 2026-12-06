@@ -244,3 +244,16 @@ html[data-style="book"] .card-photo { box-sizing: border-box; margin: 3px 0 4px;
 .style-swatch[data-swatch="book"] .swatch-line { background: #e6dac4; margin: 0 auto; }
 html[data-mode="dark"] .style-swatch[data-swatch="book"] { background: #241d16; color: #efe4d0; border-color: #4a3c2d; box-shadow: 0 1px 0 #4a3c2d, 0 3px 0 #241d16, 0 4px 0 #4a3c2d; }
 html[data-mode="dark"] .style-swatch[data-swatch="book"] .swatch-line { background: #3a3025; }
+
+/* ---- The site tour (tour.js) ----
+   A printed book: a fine double rule around the part being explained, and the bubble
+   as a footnote card in the book's type. Colors come from the variables above, so
+   dark mode follows on its own. */
+html[data-style="book"] .tour-outline {
+  border: 4px double var(--accent);
+  border-radius: var(--radius);
+  box-shadow: none;
+}
+html[data-style="book"] .tour-bubble { border-top-width: 1px; box-shadow: var(--shadow), 0 3px 0 var(--surface-2), 0 4px 0 var(--border); }
+html[data-style="book"] .tour-count { font-family: var(--book-font); font-style: italic; font-weight: 400; font-size: 0.95rem; }
+html[data-style="book"] .tour-title { font-weight: 500; }

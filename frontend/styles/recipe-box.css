@@ -233,3 +233,15 @@ html[data-mode="dark"] .style-swatch[data-swatch="recipe-box"] {
     repeating-linear-gradient(to bottom, transparent 0 13px, #343c4a 13px 14px),
     #23262c;
 }
+
+/* ---- The site tour (tour.js) ----
+   A recipe box: the outline is a pencil ring in the card's blue ink, and the bubble is
+   an index card with the red line across its top. Dark values come from above. */
+html[data-style="recipe-box"] .tour-outline {
+  border: 3px solid var(--pen);
+  border-radius: 10px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--pen) 18%, transparent);
+}
+html[data-style="recipe-box"] .tour-bubble { border-top: 3px solid var(--top-rule); border-radius: 4px; }
+html[data-style="recipe-box"] .tour-bubble.docked { border-radius: 4px 4px 0 0; }
+html[data-style="recipe-box"] .tour-title { font-family: var(--hand); color: var(--pen); }

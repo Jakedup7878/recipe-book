@@ -429,8 +429,27 @@ async function markSeen(note) {
   } catch { /* shows again next visit */ }
 }
 
+// The tour (tour.js) moves through the real pages. It changes page with location.replace,
+// so its five pages don't pile up in the browser's history, and waits for each to be drawn.
+// isDirty lets it ask before leaving a recipe form with unsaved typing. When it ends on the
+// recipe form (shown read-only during the tour), the form is drawn again, ready to use.
 function startTour() {
-  if (window.RecipeTour) window.RecipeTour.start();  // tour.js arrives separately
+  closeAccountMenu();
+  window.RecipeTour?.start({
+    navigate: tourNavigate,
+    isDirty: () => Boolean(recipeFormDirty?.()),
+    confirm: confirmDialog,
+    onEnd: (reason) => (reason !== "navigated" && view.querySelector(".tour-lock") ? route() : null),
+  });
+}
+
+function tourNavigate(hash) {
+  if ((location.hash || "#/") === hash) return routeNow();
+  return new Promise((resolve) => {
+    // Added after the router's own listener, so the route it starts is the one waited for.
+    window.addEventListener("hashchange", () => resolve(currentRoute), { once: true });
+    location.replace(hash);
+  });
 }
 
 // Both buttons end the announcement, and for existing members that also covers the tour
@@ -549,6 +568,7 @@ function accountMenu(page) {
       h("div", { class: "muted", text: me.email })),
     h("a", { href: "#/profile", text: "Your profile", "aria-current": page === "profile" ? "page" : null }),
     h("a", { href: "#/appearance", text: "Appearance", "aria-current": page === "appearance" ? "page" : null }),
+    h("button", { type: "button", class: "menu-item tour-start", text: "Take the tour", onclick: startTour }),
     h("hr"),
     h("button", { type: "button", class: "menu-item", text: "Sign out", onclick: signOut }));
   const toggle = h("button", {
@@ -770,12 +790,14 @@ function commentNode(recipe, comment) {
   );
 }
 
-async function recipeView(id) {
+// sample: the tour's bundled recipe (tour/sample-recipe.json), shown with no comments,
+// sharing or edit buttons, and labeled as a sample.
+async function recipeView(id, { sample = null } = {}) {
   const base = me ? `/recipes/${id}` : `/public/recipes/${id}`;
-  const [recipe, { comments }, families] = await Promise.all([
+  const [recipe, { comments }, families] = sample ? [sample, { comments: [] }, []] : await Promise.all([
     api(base), api(`${base}/comments`), me ? loadFamilies() : [],
   ]);
-  const isAuthor = me && me.userId === recipe.authorId;
+  const isAuthor = !sample && me && me.userId === recipe.authorId;
   const familyNames = namesOf(families);
   const isFamily = recipe.visibility === "family";
   // A draft is the author's alone. It can be shared once it has ingredients and steps.
@@ -863,15 +885,18 @@ async function recipeView(id) {
     h("article", { class: "recipe-sheet" },
       h("div", { class: "page-head" },
         h("div", {},
-          h("div", { class: "recipe-chapter", text: isDraft ? "Draft" : isFamily ? "Family recipe" : "Public recipe" }),
+          h("div", { class: "recipe-chapter",
+                     text: sample ? "Sample recipe" : isDraft ? "Draft" : isFamily ? "Family recipe" : "Public recipe" }),
           h("h1", { class: "recipe-title" }, recipe.title,
-            isDraft ? [" ", h("span", { class: "badge draft-badge", text: "Draft" })]
+            sample ? [" ", h("span", { class: "badge", text: "Sample recipe" })]
+            : isDraft ? [" ", h("span", { class: "badge draft-badge", text: "Draft" })]
               : isFamily
                 ? [" ", h("span", { class: "badge family-badge",
                                     text: sharedWith ? `Family only · ${capitalize(sharedWith)}` : "Family only" })]
                 : null),
-          h("div", { class: "muted", text: isDraft ? `Last saved ${formatDate(recipe.updatedAt)}`
-                                                   : `by ${recipe.authorName} · ${formatDate(recipe.createdAt)}` }),
+          h("div", { class: "muted", text: sample ? "A sample for the tour. It isn't saved anywhere."
+                                          : isDraft ? `Last saved ${formatDate(recipe.updatedAt)}`
+                                          : `by ${recipe.authorName} · ${formatDate(recipe.createdAt)}` }),
           h("div", { class: "recipe-kitchen", text: `From the kitchen of ${recipe.authorName}` })),
         isAuthor ? h("div", { class: "row" },
           h("a", { class: "button", href: `#/edit/${id}`, text: isDraft ? "Keep writing" : "Edit" }),
@@ -903,16 +928,32 @@ async function recipeView(id) {
         h("section", { class: "card" },
           h("h2", { text: "Steps" }),
           recipe.steps.length
-            ? h("ol", { class: "steps" }, recipe.steps.map((step, index) => h("li", {},
+            ? h("ol", { class: "steps" }, recipe.steps.map((step, index) => h("li", { class: step.photo ? "has-photo" : null },
               step.text,
               step.photo ? photoNode(step.photo, { alt: window.RecipePhotos.stepAlt(index, step.text) }) : null)))
             : h("p", { class: "muted", text: "None yet." })))),
-    // Nobody else can see a draft, so there's nothing to comment on yet.
-    isDraft ? null : h("section", { class: "card" },
+    // Nobody else can see a draft, so there's nothing to comment on yet. Nor on the sample.
+    isDraft || sample ? null : h("section", { class: "card" },
       h("h2", { text: `Comments (${comments.length})` }),
       comments.map((c) => commentNode(recipe, c)),
       commentForm),
   );
+}
+
+// The tour's stop 3: a sample recipe bundled with the site, so every member sees a page
+// with a step photo, even with no recipes of their own. It exists nowhere else.
+async function tourSampleView() {
+  const seq = routeSeq;
+  let sample;
+  try {
+    const response = await fetch("tour/sample-recipe.json");
+    if (!response.ok) throw new Error();
+    sample = await response.json();
+  } catch {
+    throw new Error("The sample recipe couldn't load. Check your connection and try again.");
+  }
+  if (seq !== routeSeq) throw new StaleRoute("Dropped the sample recipe: the page changed.");
+  await recipeView(null, { sample });
 }
 
 // ---------- photos on the recipe form ----------
@@ -1067,11 +1108,17 @@ function photoSlot(initial, { addLabel = "Add photo", alt, canAdd = () => true, 
 // The id to save for a slot, or null: a photo the check refused, or one that never made it, isn't saved.
 const savablePhotoId = (slot) => (slot.photo && slot.photo.status !== "rejected" ? slot.photo.photoId : null);
 
+// Set by the recipe form on the page: true when it holds changes that aren't saved.
+let recipeFormDirty = null;
+
 // defaults preselect who can see a new recipe: #/new/family ticks your first
 // family, #/new/family/<familyId> that family.
 async function recipeFormView(id, defaults = {}) {
   if (!me) return requireSignIn();
   const [existing, families] = await Promise.all([id ? api(`/recipes/${id}`) : null, loadFamilies()]);
+  // The tour shows this form without letting it be used: it saves and uploads nothing.
+  // Asked after loading, so a tour that ended on the way here (a click elsewhere) doesn't count.
+  const readOnly = Boolean(window.RecipeTour?.active());
   const lines = (list) => (list || []).join("\n");
   const title = h("input", { maxlength: 120, required: true, value: existing?.title || "" });
   const description = h("textarea", { maxlength: 2000 });
@@ -1225,6 +1272,7 @@ async function recipeFormView(id, defaults = {}) {
   renumber();
 
   const save = async (asDraft) => {
+    if (readOnly) return;
     if (anyUploading()) throw new Error(STILL_UPLOADING);
     const familyIds = !asDraft && familyChoice.checked ? picker.picked() : null;
     if (familyIds && !familyIds.length) throw new Error("Tick at least one family, or choose Public.");
@@ -1255,34 +1303,48 @@ async function recipeFormView(id, defaults = {}) {
     if (saved) go(`#/recipe/${saved.recipeId}`, asDraft ? "Draft saved. Only you can see it; it's under My recipes." : "");
   };
 
-  render(
-    h("h1", { text: isDraft ? "Edit draft" : existing ? "Edit recipe" : "New recipe" }),
-    h("form", {
-      class: "card",
-      onsubmit: (event) => {
-        event.preventDefault();
-        return save(false);
-      },
+  const fields = [
+    h("label", {}, "Title", title),
+    h("label", {}, "Description", h("span", { class: "hint", text: "Optional. A line or two about the dish." }), description),
+    h("div", { class: "field cover-field" },
+      h("span", { class: "field-label", text: "Photo of the finished dish (optional)" }),
+      cover.node),
+    h("label", {}, "Ingredients", h("span", { class: "hint", text: "One per line." }), ingredients),
+    h("div", { class: "field" },
+      h("span", { class: "field-label", text: "Steps" }),
+      h("span", { class: "hint", text: "One box per step; they're numbered for you. Paste a list to split it into steps." }),
+      stepList,
+      addStepButton),
+    visibility,
+    h("div", { class: "row form-actions" }, publishButton, draftButton),
+    canBeDraft ? h("p", { class: "hint", text: "Not finished? A draft is saved to your account with just a title, " +
+                                               "and only you can see it until you publish it." }) : null,
+  ];
+  const form = h("form", {
+    class: "card",
+    onsubmit: (event) => {
+      event.preventDefault();
+      return save(false);
     },
-      h("label", {}, "Title", title),
-      h("label", {}, "Description", h("span", { class: "hint", text: "Optional. A line or two about the dish." }), description),
-      h("div", { class: "field" },
-        h("span", { class: "field-label", text: "Photo of the finished dish (optional)" }),
-        cover.node),
-      h("label", {}, "Ingredients", h("span", { class: "hint", text: "One per line." }), ingredients),
-      h("div", { class: "field" },
-        h("span", { class: "field-label", text: "Steps" }),
-        h("span", { class: "hint", text: "One box per step; they're numbered for you. Paste a list to split it into steps." }),
-        stepList,
-        addStepButton),
-      visibility,
-      h("div", { class: "row" }, publishButton, draftButton),
-      canBeDraft ? h("p", { class: "hint", text: "Not finished? A draft is saved to your account with just a title, " +
-                                                 "and only you can see it until you publish it." }) : null,
-    ),
+  },
+    // A disabled fieldset disables everything inside it, including file pickers and buttons
+    // drawn later (a photo box redraws its own), so nothing can be typed, picked or saved.
+    readOnly ? [h("p", { class: "hint tour-lock-note", text: "During the tour this form is just for looking: nothing here is saved." }),
+                h("fieldset", { class: "tour-lock", disabled: true }, fields)]
+      : fields,
   );
+  render(h("h1", { text: isDraft ? "Edit draft" : existing ? "Edit recipe" : "New recipe" }), form);
   // Heights can only be measured once the boxes are on the page.
   rows.forEach((row) => grow(row.textarea));
+
+  // Whether anything differs from how the form opened, so the tour can ask before leaving.
+  const snapshot = () => JSON.stringify([
+    title.value, description.value, ingredients.value, familyChoice.checked, picker.picked(),
+    cover.photo ? cover.photo.photoId || "new" : "",
+    rows.map((row) => [row.textarea.value, row.slot.photo ? row.slot.photo.photoId || "new" : ""]),
+  ]);
+  const opened = snapshot();
+  recipeFormDirty = () => view.contains(form) && snapshot() !== opened;
 }
 
 // ---------- family pages ----------
@@ -1324,7 +1386,7 @@ async function joinFamily(code) {
 
 function familyCard(family) {
   const names = family.members.map((m) => (m.userId === me.userId ? "You" : m.displayName));
-  return h("article", { class: "card recipe-card" },
+  return h("article", { class: "card recipe-card family-card" },
     h("div", {},
       h("a", { class: "card-title", href: `#/family/${family.familyId}`, text: family.name }),
       family.ownerId === me.userId ? [" ", h("span", { class: "badge", text: "Owner" })] : null),
@@ -1363,7 +1425,7 @@ async function familiesView() {
     families.length >= MAX_FAMILIES
       ? h("p", { class: "muted", text: `You're in ${MAX_FAMILIES} families, the most allowed. Leave one to join or start another.` })
       : [families.length ? h("h2", { text: "Join or start another family" }) : null,
-         h("div", { class: "grid" }, joinCard, startCard)],
+         h("div", { class: "grid family-forms" }, joinCard, startCard)],
   );
 }
 
@@ -1695,7 +1757,7 @@ function appearanceView() {
           ? "Your choices are saved to your account and follow you to other devices."
           : "Your choices are saved on this device. Sign in to keep them on every device." })),
       status),
-    h("section", { class: "card settings-section" },
+    h("section", { class: "card settings-section style-section" },
       h("h2", { text: "Cookbook style" }),
       h("p", { class: "hint", text: "How the site looks: a printed family cookbook, a well-used binder, " +
                                      "a box of index cards, or the original look." }),
@@ -2002,6 +2064,14 @@ function forgotView() {
 // Set when the current page couldn't load because the network was unreachable.
 let pageLoadFailed = false;
 
+// The route being drawn, so the tour can wait for the page it asked for.
+let currentRoute = Promise.resolve();
+
+function routeNow() {
+  currentRoute = route();
+  return currentRoute;
+}
+
 async function route() {
   routeSeq += 1;
   pageLoadFailed = false;
@@ -2016,6 +2086,7 @@ async function route() {
     else if (page === "confirm") confirmView();
     else if (page === "forgot") forgotView();
     else if (page === "recipe" && id) await recipeView(id);
+    else if (page === "tour-sample") await tourSampleView();
     else if (page === "new") await recipeFormView(null, { family: id === "family", familyId: extra });
     else if (page === "edit" && id) await recipeFormView(id);
     else if (page === "mine") await myRecipesView();
@@ -2056,7 +2127,7 @@ async function start() {
   } catch (error) {
     showNotice(error.message);
   }
-  window.addEventListener("hashchange", route);
+  window.addEventListener("hashchange", routeNow);
   await route();
   followDeviceLocation();
   // sw.js keeps copies of the site's own files so the app opens offline.

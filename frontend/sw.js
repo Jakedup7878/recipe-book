@@ -12,11 +12,12 @@
 // in their own cache, and come from that copy afterwards. They never change, and saving
 // them up front would make everyone download the fonts of styles they don't use.
 
-const CACHE = "foodie-shell-v2";
+const CACHE = "foodie-shell-v3";
 const FONT_CACHE = "foodie-fonts-v1";
 const SHELL = [
-  "./", "index.html", "app.js", "theme.js", "photos.js", "styles.css", "config.json", "manifest.json",
+  "./", "index.html", "app.js", "theme.js", "photos.js", "tour.js", "styles.css", "config.json", "manifest.json",
   "styles/book.css", "styles/binder.css", "styles/recipe-box.css",
+  "tour/sample-recipe.json", "tour/sample-cover.jpg", "tour/sample-step.jpg",
   "favicon.svg", "favicon.ico", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png",
   "privacy.html", "terms.html",
 ];
