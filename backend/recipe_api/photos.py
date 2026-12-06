@@ -33,7 +33,19 @@ UNATTACHED_TTL_SECONDS = 2 * 24 * 3600  # the PHOTO item goes with its file
 
 
 def photo_key(user_id: str, photo_id: str, size: Literal["full", "thumb"]) -> str:
+    """Where the browser uploads a photo. Only its author is ever given a link to it."""
     return f"photos/{user_id}/{photo_id}/{size}"
+
+
+def checked_key(user_id: str, photo_id: str, size: Literal["full", "thumb"]) -> str:
+    """Where the photo check puts the exact bytes it approved. No upload ticket can write here
+    (each one pins its photos/ key), so these are the only files anyone else is shown."""
+    return f"checked/{user_id}/{photo_id}/{size}"
+
+
+def all_keys(user_id, photo_id):
+    """Every file a photo can have: its uploads and its checked copies."""
+    return [key(user_id, photo_id, size) for key in (photo_key, checked_key) for size in ("full", "thumb")]
 
 
 def photo_item_key(user_id, photo_id):
@@ -76,16 +88,20 @@ def exists(key):
 
 
 def view(item: dict, include_full: bool) -> dict:
-    """The Photo response. Links only for a ready photo, or when the caller passes include_full
-    (the uploader, who may preview their own pending upload once its thumbnail has arrived)."""
-    ready = item["status"] == "ready"
-    thumb_key = photo_key(item["ownerId"], item["photoId"], "thumb")
-    show = ready or include_full
+    """The Photo response. A ready photo links to its checked copies, for everyone. Otherwise there
+    are links only when the caller passes include_full: the uploader, who may preview their own
+    pending upload once its thumbnail has arrived."""
+    owner, photo_id = item["ownerId"], item["photoId"]
+    thumb_url = full_url = None
+    if item["status"] == "ready":
+        thumb_url = presign_download(checked_key(owner, photo_id, "thumb"))
+        full_url = presign_download(checked_key(owner, photo_id, "full"))
+    elif include_full and item["status"] == "pending" and exists(photo_key(owner, photo_id, "thumb")):
+        thumb_url = presign_download(photo_key(owner, photo_id, "thumb"))
     return {
-        "photoId": item["photoId"], "status": item["status"],
+        "photoId": photo_id, "status": item["status"],
         "width": int(item["width"]), "height": int(item["height"]),
-        "thumbUrl": presign_download(thumb_key) if show and (ready or exists(thumb_key)) else None,
-        "fullUrl": presign_download(photo_key(item["ownerId"], item["photoId"], "full")) if ready else None,
+        "thumbUrl": thumb_url, "fullUrl": full_url,
     }
 
 
@@ -101,20 +117,29 @@ def _missing(error):
     return error.response["Error"]["Code"] in ("404", "NoSuchKey", "NotFound")
 
 
+def existing_keys(user_id, photo_id):
+    """The photo's files that are in the bucket now: uploads go once the photo is checked, and
+    checked copies exist only once it is approved."""
+    return [key for key in all_keys(user_id, photo_id) if exists(key)]
+
+
 def uploaded(user_id, photo_id):
-    """Whether both of a photo's files have arrived."""
-    return all(exists(photo_key(user_id, photo_id, size)) for size in ("full", "thumb"))
+    """Whether both of a photo's files have arrived: both uploads (before the check), or both
+    checked copies (after it, the check deletes the uploads)."""
+    return any(all(exists(key(user_id, photo_id, size)) for size in ("full", "thumb"))
+               for key in (photo_key, checked_key))
 
 
 def attach(table, user_id, photo_id, recipe_id):
     """Marks a photo as part of a recipe, so it stops expiring: sets the item's recipeId and drops
-    its TTL, then removes the `unattached` tag from both files (the bucket's lifecycle rule only
-    deletes tagged files). Safe to repeat for the same recipe, so a retried save just works.
+    its TTL, then removes the `unattached` tag from whichever of its files exist, uploads and
+    checked copies (the bucket's lifecycle rule only deletes tagged files). Checked copies made
+    after this see the recipeId and untag themselves (backend/photo_check/check.py). Safe to
+    repeat for the same recipe, so a retried save just works.
 
     The item goes first: if it has vanished the files are still tagged and expire on their own,
     rather than being left untagged with nothing to ever delete them."""
-    keys = [photo_key(user_id, photo_id, size) for size in ("full", "thumb")]
-    if not all(exists(key) for key in keys):
+    if not uploaded(user_id, photo_id):
         raise StillUploading()
     try:
         table.update_item(
@@ -126,13 +151,12 @@ def attach(table, user_id, photo_id, recipe_id):
         if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
             raise NotAvailable()
         raise
-    for key in keys:
+    for key in existing_keys(user_id, photo_id):
         try:
             S3.delete_object_tagging(Bucket=MEDIA_BUCKET, Key=key)
         except ClientError as error:
-            if _missing(error):  # deleted between the check and now
-                raise StillUploading()
-            raise
+            if not _missing(error):  # the check deleted the upload meanwhile
+                raise
 
 
 def detach(table, user_id, photo_id, recipe_id):
@@ -148,9 +172,9 @@ def detach(table, user_id, photo_id, recipe_id):
         if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
             return  # it isn't ours (another recipe claimed it): its files must stay untagged
         raise
-    for size in ("full", "thumb"):
+    for key in existing_keys(user_id, photo_id):
         try:
-            S3.put_object_tagging(Bucket=MEDIA_BUCKET, Key=photo_key(user_id, photo_id, size),
+            S3.put_object_tagging(Bucket=MEDIA_BUCKET, Key=key,
                                   Tagging={"TagSet": [{"Key": "state", "Value": "unattached"}]})
         except ClientError as error:
             if not _missing(error):
@@ -158,9 +182,10 @@ def detach(table, user_id, photo_id, recipe_id):
 
 
 def delete(table, user_id, photo_id):
-    """Removes a photo's files and its item. Deleting a file that's already gone is not an error in S3."""
-    for size in ("full", "thumb"):
-        S3.delete_object(Bucket=MEDIA_BUCKET, Key=photo_key(user_id, photo_id, size))
+    """Removes a photo's files (uploads and checked copies) and its item. Deleting a file that's
+    already gone is not an error in S3."""
+    for key in all_keys(user_id, photo_id):
+        S3.delete_object(Bucket=MEDIA_BUCKET, Key=key)
     table.delete_item(Key=photo_item_key(user_id, photo_id))
 
 

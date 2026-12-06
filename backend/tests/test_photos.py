@@ -82,11 +82,14 @@ UNUSED_MESSAGE = "A photo is still uploading. Wait for it to finish, then save."
 
 
 def upload(api, user, status="ready", objects=True):
-    """A photo as the upload route leaves it, with its files in the bucket unless `objects` is False."""
+    """A photo as the upload route and the photo check leave it, with its files in the bucket
+    unless `objects` is False: a ready photo's files are the checked copies (the check deletes
+    the uploads), any other photo's are the uploads."""
     pid = call(api, "POST /photos", user, JPEG)[1]["photoId"]
     if objects:
+        key = photos.checked_key if status == "ready" else photos.photo_key
         for size in ("full", "thumb"):
-            photos.S3.put_object(Bucket=photos.MEDIA_BUCKET, Key=photos.photo_key(user, pid, size), Body=b"x",
+            photos.S3.put_object(Bucket=photos.MEDIA_BUCKET, Key=key(user, pid, size), Body=b"x",
                                  Tagging="state=unattached")
     set_status(api, user, pid, status)
     return pid
@@ -129,11 +132,25 @@ def test_cover_is_returned_with_its_urls_and_can_be_removed(api):
     p = ready_photo(api, "alice")
     recipe = save(api, "alice", coverPhotoId=p)[1]
     assert recipe["cover"]["photoId"] == p
-    assert recipe["cover"]["thumbUrl"].startswith(f"{HOST}/photos/alice/{p}/thumb?")
-    assert recipe["cover"]["fullUrl"].startswith(f"{HOST}/photos/alice/{p}/full?")
-    edited = call(api, "PUT /recipes/{id}", "alice", BASE, id=recipe["recipeId"])[1]
+    assert recipe["cover"]["thumbUrl"].startswith(f"{HOST}/checked/alice/{p}/thumb?")
+    assert recipe["cover"]["fullUrl"].startswith(f"{HOST}/checked/alice/{p}/full?")
+    edited = call(api, "PUT /recipes/{id}", "alice", {**BASE, "coverPhotoId": None}, id=recipe["recipeId"])[1]
     assert edited["cover"] is None
     assert "coverPhotoId" not in api.TABLE.get_item(Key={"pk": f"RECIPE#{recipe['recipeId']}", "sk": "META"})["Item"]
+    assert photo_item(api, "alice", p) is None
+
+
+def test_an_edit_that_leaves_out_the_cover_keeps_it(api):
+    # A tab opened before photos existed sends no coverPhotoId; that must not delete the cover.
+    p = ready_photo(api, "alice")
+    rid = save(api, "alice", coverPhotoId=p)[1]["recipeId"]
+    status, edited = call(api, "PUT /recipes/{id}", "alice", {**BASE, "title": "Better pancakes"}, id=rid)
+    assert status == 200 and edited["cover"]["photoId"] == p
+    assert photo_item(api, "alice", p)["recipeId"] == rid
+    assert len(keys_in_bucket()) == 2
+    # Keeping the cover still counts it: it can't also go on a step.
+    assert call(api, "PUT /recipes/{id}", "alice", {**BASE, "steps": [{"text": "a", "photoId": p}]},
+                id=rid)[0] == 400
 
 
 def test_old_string_steps_still_read_and_upgrade_on_save(api):
@@ -230,7 +247,7 @@ def test_removed_photos_and_deleted_recipes_delete_their_files(api):
     assert len(keys_in_bucket()) == 6
     call(api, "PUT /recipes/{id}", "alice",
          {**BASE, "coverPhotoId": cover, "steps": ["a", {"text": "b", "photoId": p2}]}, id=rid)
-    assert not keys_in_bucket() & {photos.photo_key("alice", p1, s) for s in ("full", "thumb")}
+    assert not keys_in_bucket() & {photos.checked_key("alice", p1, s) for s in ("full", "thumb")}
     assert photo_item(api, "alice", p1) is None
     assert len(keys_in_bucket()) == 4
     assert call(api, "DELETE /recipes/{id}", "alice", id=rid)[0] == 204
@@ -240,11 +257,11 @@ def test_removed_photos_and_deleted_recipes_delete_their_files(api):
 
 def test_attaching_removes_the_unattached_tag_and_expiry(api):
     p = ready_photo(api, "alice")
-    full = photos.photo_key("alice", p, "full")
+    full = photos.checked_key("alice", p, "full")
     assert photos.S3.get_object_tagging(Bucket=photos.MEDIA_BUCKET, Key=full)["TagSet"] != []
     rid = save(api, "alice", coverPhotoId=p)[1]["recipeId"]
     for size in ("full", "thumb"):
-        tags = photos.S3.get_object_tagging(Bucket=photos.MEDIA_BUCKET, Key=photos.photo_key("alice", p, size))
+        tags = photos.S3.get_object_tagging(Bucket=photos.MEDIA_BUCKET, Key=photos.checked_key("alice", p, size))
         assert tags["TagSet"] == []
     item = photo_item(api, "alice", p)
     assert "expiresAt" not in item and item["recipeId"] == rid
@@ -259,6 +276,60 @@ def test_feeds_show_only_the_cover_thumb(api):
     for card in cards:
         assert card["cover"]["thumbUrl"] and card["cover"]["fullUrl"] is None
         assert card["steps"][0]["photo"] is None
+        assert card["cover"]["thumbUrl"].startswith(f"{HOST}/checked/alice/")
+
+
+def test_an_upload_after_the_check_is_never_shown(api):
+    # A reused upload ticket can put a new thumb (no check runs for a thumb) or full image under
+    # photos/ after the photo is ready. Every link, the author's included, is to the checked copy.
+    p = ready_photo(api, "alice")
+    rid = save(api, "alice", coverPhotoId=p, steps=[{"text": "a", "photoId": ready_photo(api, "alice")}])[1]["recipeId"]
+    for size in ("full", "thumb"):
+        photos.S3.put_object(Bucket=photos.MEDIA_BUCKET, Key=photos.photo_key("alice", p, size), Body=b"swapped",
+                             Tagging="state=unattached")
+    urls = []
+    for profile in ("alice", "bob"):
+        recipe = call(api, "GET /recipes/{id}", profile, id=rid)[1]
+        urls += [recipe["cover"]["thumbUrl"], recipe["cover"]["fullUrl"], recipe["steps"][0]["photo"]["thumbUrl"]]
+        urls.append(call(api, "GET /recipes", profile)[1]["public"][0]["cover"]["thumbUrl"])
+    recipe = call(api, "GET /public/recipes/{id}", id=rid)[1]
+    urls += [recipe["cover"]["thumbUrl"], recipe["cover"]["fullUrl"],
+             call(api, "GET /public/recipes")[1]["recipes"][0]["cover"]["thumbUrl"],
+             call(api, "GET /photos/{photoId}", "alice", photoId=p)[1]["thumbUrl"]]
+    assert all(url.startswith(f"{HOST}/checked/alice/") for url in urls), urls
+
+
+def test_a_pending_photo_on_a_recipe_is_shown_to_its_author_only(api):
+    family = call(api, "POST /families", "alice", {"name": "Washingtons"})[1]
+    call(api, "POST /families/join", "bob", {"inviteCode": family["inviteCode"]})
+    p = upload(api, "alice", "pending")
+    rid = save(api, "alice", visibility="family", coverPhotoId=p)[1]["recipeId"]
+    # Attaching untags the uploads, so they don't expire while the check is still to come.
+    assert [photos.S3.get_object_tagging(Bucket=photos.MEDIA_BUCKET, Key=photos.photo_key("alice", p, size))["TagSet"]
+            for size in ("full", "thumb")] == [[], []]
+    mine = call(api, "GET /recipes/{id}", "alice", id=rid)[1]["cover"]
+    assert mine["thumbUrl"].startswith(f"{HOST}/photos/alice/{p}/thumb?") and mine["fullUrl"] is None
+    assert call(api, "GET /recipes/{id}", "bob", id=rid)[1]["cover"] is None
+
+
+def test_deleting_a_photo_removes_uploads_and_checked_copies(api):
+    p = upload(api, "alice", "pending")
+    rid = save(api, "alice", coverPhotoId=p)[1]["recipeId"]
+    for size in ("full", "thumb"):
+        photos.S3.put_object(Bucket=photos.MEDIA_BUCKET, Key=photos.checked_key("alice", p, size), Body=b"x")
+    assert len(keys_in_bucket()) == 4
+    assert call(api, "DELETE /recipes/{id}", "alice", id=rid)[0] == 204
+    assert keys_in_bucket() == set() and photo_item(api, "alice", p) is None
+
+
+def test_a_connection_error_deleting_photos_does_not_fail_the_delete(api, monkeypatch):
+    from botocore.exceptions import EndpointConnectionError
+    rid = save(api, "alice", coverPhotoId=ready_photo(api, "alice"))[1]["recipeId"]
+
+    def unreachable(*args):
+        raise EndpointConnectionError(endpoint_url="https://s3.example")
+    monkeypatch.setattr(photos, "delete", unreachable)
+    assert call(api, "DELETE /recipes/{id}", "alice", id=rid)[0] == 204
 
 
 def test_moderation_reads_step_text(api):
@@ -269,7 +340,7 @@ def test_moderation_reads_step_text(api):
 
 
 def tags_of(pid, user="alice", size="full"):
-    key = photos.photo_key(user, pid, size)
+    key = photos.checked_key(user, pid, size)
     return photos.S3.get_object_tagging(Bucket=photos.MEDIA_BUCKET, Key=key)["TagSet"]
 
 
@@ -332,7 +403,7 @@ def test_rollback_leaves_a_photo_another_recipe_claimed_alone(api, monkeypatch):
         table.update_item(Key=photos.photo_item_key(user_id, photo_id),
                           UpdateExpression="SET recipeId = :o REMOVE expiresAt", ExpressionAttributeValues={":o": "other"})
         for size in ("full", "thumb"):
-            photos.S3.delete_object_tagging(Bucket=photos.MEDIA_BUCKET, Key=photos.photo_key(user_id, photo_id, size))
+            photos.S3.delete_object_tagging(Bucket=photos.MEDIA_BUCKET, Key=photos.checked_key(user_id, photo_id, size))
         raise photos.NotAvailable()
 
     monkeypatch.setattr(photos, "attach", attach)

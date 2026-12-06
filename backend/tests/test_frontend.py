@@ -135,6 +135,14 @@ def test_saves_cant_be_pressed_twice_and_new_recipes_carry_a_submission_id():
     assert "whileSaving([createButton]" in families
 
 
+def test_the_form_always_sends_the_cover_so_removing_it_sends_null():
+    # The API keeps the cover when coverPhotoId is left out (an old tab), and removes it on null.
+    source = read("app.js")
+    assert "coverPhotoId: savablePhotoId(cover)," in source
+    assert "const savablePhotoId = (slot) => (slot.photo && slot.photo.status !== \"rejected\" ? " \
+           "slot.photo.photoId : null);" in source
+
+
 def test_style_hooks_exist_and_legacy_hides_them():
     # The cookbook styles need a few elements Legacy doesn't show; styles.css hides them.
     source, css = read("app.js"), read("styles.css")

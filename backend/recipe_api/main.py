@@ -746,9 +746,12 @@ def content_key(recipe):
 MAX_STEP_PHOTOS = 12
 
 
-def written_content(recipe_in: RecipeIn):
+def written_content(recipe_in: RecipeIn, previous=None):
     """What a request writes into the recipe: its text and photo IDs, with steps in the stored form
-    (`{"text", "photoId"?}`). Refuses the photo mistakes that need no lookup."""
+    (`{"text", "photoId"?}`). Refuses the photo mistakes that need no lookup.
+
+    An edit (`previous` is the saved recipe) that leaves coverPhotoId out keeps the cover, so a tab
+    opened before photos existed can't delete it; `"coverPhotoId": null` removes it."""
     steps = []
     for step in recipe_in.steps:
         if step.photoId and not step.text:
@@ -756,13 +759,16 @@ def written_content(recipe_in: RecipeIn):
         steps.append({"text": step.text, **({"photoId": step.photoId} if step.photoId else {})})
     written = recipe_in.model_dump(exclude={"visibility", "familyIds", "familyId", "submissionId", "steps",
                                             "coverPhotoId"})
-    if recipe_in.coverPhotoId:
-        written["coverPhotoId"] = recipe_in.coverPhotoId
+    cover = recipe_in.coverPhotoId
+    if previous and "coverPhotoId" not in recipe_in.model_fields_set:
+        cover = previous.get("coverPhotoId")
+    if cover:
+        written["coverPhotoId"] = cover
     written["steps"] = steps
     ids = photos.recipe_photo_ids(written)
     if len(set(ids)) != len(ids):
         raise ApiError(400, "Each photo can be used only once in a recipe.")
-    if len(ids) - bool(recipe_in.coverPhotoId) > MAX_STEP_PHOTOS:
+    if len(ids) - bool(cover) > MAX_STEP_PHOTOS:
         raise ApiError(400, f"A recipe can have at most {MAX_STEP_PHOTOS} photos on its steps, plus a cover photo.")
     return written
 
@@ -828,7 +834,7 @@ def delete_photos(user_id, photo_ids):
     for photo_id in photo_ids:
         try:
             photos.delete(TABLE, user_id, photo_id)
-        except ClientError:
+        except (ClientError, BotoCoreError):
             LOG.exception("Could not delete photo %s", photo_id)
 
 
@@ -992,8 +998,8 @@ def update_recipe(id: str, recipe_in: RecipeIn, profile: Writer):
     recipe = own_recipe(id, profile, "edit")
     families = chosen_families(recipe_in.visibility, requested_families(recipe_in), profile, recipe)
     item = with_sharing({
-        **{k: v for k, v in recipe.items() if k != "coverPhotoId"},  # a request without a cover removes it
-        **written_content(recipe_in),
+        **{k: v for k, v in recipe.items() if k != "coverPhotoId"},  # written_content decides the cover
+        **written_content(recipe_in, previous=recipe),
         "authorName": profile["displayName"],
         "updatedAt": now_iso(),
     }, recipe_in.visibility, families, previous=recipe)
