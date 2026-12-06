@@ -91,7 +91,8 @@ def test_test_stage_runs_the_security_scans_and_fails_on_findings():
         commands = yaml.safe_load(handle)["phases"]["build"]["commands"]
     scans = [c for c in commands if "pip_audit" in c or "bandit" in c]
     assert any("pip_audit -r backend/recipe_api/requirements.txt" in c for c in scans)
-    assert any("bandit -r backend/recipe_api backend/mail_forwarder" in c for c in scans)
+    assert any("bandit -r backend/recipe_api backend/mail_forwarder backend/metrics_report backend/photo_check" in c
+               for c in scans)
     assert not any("||" in c or "--exit-zero" in c for c in scans)
     with open(os.path.join(ROOT, "backend", "requirements-dev.txt"), encoding="utf-8") as handle:
         pinned = {line.split("==")[0] for line in handle.read().splitlines() if "==" in line}
